@@ -18,6 +18,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     // Itens fixos: criados uma vez e atualizados no lugar (o menu pode estar aberto).
     private let headerItem = NSMenuItem()
+    private var headerHost: NSHostingView<MenuHeaderView>?
+    /// Opções de Modo e Ventilação: linhas escondidas logo abaixo do topo. Um clique no bloco
+    /// mostra ou esconde (um NSMenu.popUp aberto de dentro do menu da barra não aparece).
+    private var expanded: HeaderBlock?
+    private let modeHeader = NSMenuItem.sectionHeader(title: "Modo")
+    private var modeItems: [(mode: ACMode, item: NSMenuItem)] = []
+    private let fanHeader = NSMenuItem.sectionHeader(title: "Ventilação")
+    private var fanItems: [(fan: FanSetting, item: NSMenuItem)] = []
     private let headerSeparator = NSMenuItem.separator()
     private let bannerItem = NSMenuItem()
     private let swingItem = NSMenuItem()
@@ -81,6 +89,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         model.menuVisibility(false)
+        expanded = nil // abre de novo com os blocos fechados
+        render()
     }
 
     // MARK: - Observação
@@ -103,13 +113,21 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
 
-        let header = NSHostingView(rootView: MenuHeaderView(model: model) { [weak self] block, rect in
-            RunLoop.main.perform(inModes: [.common]) {
-                MainActor.assumeIsolated { self?.showBlock(block, at: rect) }
-            }
-        })
+        let header = NSHostingView(rootView: makeHeader())
         header.frame = NSRect(origin: .zero, size: header.fittingSize)
         headerItem.view = header
+        headerHost = header
+
+        modeItems = ACMode.allCases.map { mode in
+            let item = configured(NSMenuItem(), MenuText.modeTitle(mode), #selector(pickMode(_:)))
+            item.representedObject = mode.rawValue
+            item.image = symbol(mode.symbol)
+            return (mode, item)
+        }
+        let fans: [FanSetting] = (1...5).map(FanSetting.level) + [.auto]
+        fanItems = fans.enumerated().map { index, fan in
+            (fan, configured(NSMenuItem(), fan.title, #selector(pickFan(_:)), tag: index))
+        }
 
         bannerItem.isEnabled = false
         bannerItem.image = symbol("exclamationmark.triangle.fill", color: .systemOrange)
@@ -167,7 +185,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         configured(quitItem, "Sair", #selector(quit))
         quitItem.keyEquivalent = "q"
 
-        for item in [headerItem, headerSeparator, bannerItem, swingItem, timerItem, presetsItem,
+        let optionItems = [modeHeader] + modeItems.map(\.item) + [fanHeader] + fanItems.map(\.item)
+        for item in optionItems { item.isHidden = true }
+        for item in [headerItem] + optionItems + [headerSeparator, bannerItem, swingItem, timerItem, presetsItem,
                      energyItem, lightItem, windowSeparator, openWindowItem, settingsItem,
                      tokenItem, tokenSeparator, quitItem, statusSeparator, statusLineItem] {
             menu.addItem(item)
@@ -256,10 +276,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let banner = model.banner
         bannerItem.isHidden = invalid || banner == nil
         bannerItem.title = banner ?? ""
-        guard !invalid else { return }
+        guard !invalid else { renderOptions(state: state, controls: false); return }
 
         let on = state?.power ?? false
         let controls = on && state != nil
+        renderOptions(state: state, controls: controls)
 
         // Movimento do vento
         swingItem.attributedTitle = row("Movimento do vento", state?.swing.map { $0 ? "Ligado" : "Desligado" }, tab: Self.mainTab)
@@ -354,32 +375,30 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     // MARK: - Blocos Modo e Ventilação
 
-    private func showBlock(_ block: HeaderBlock, at rect: CGRect) {
-        guard let view = headerItem.view, let state = model.state else { return }
-        let options = NSMenu()
-        options.autoenablesItems = false
-        switch block {
-        case .mode:
-            options.addItem(.sectionHeader(title: "Modo"))
-            for mode in ACMode.allCases {
-                let item = configured(NSMenuItem(), MenuText.modeTitle(mode), #selector(pickMode(_:)))
-                item.representedObject = mode.rawValue
-                item.image = symbol(mode.symbol)
-                item.state = state.mode == mode ? .on : .off
-                options.addItem(item)
-            }
-        case .fan:
-            options.addItem(.sectionHeader(title: "Ventilação"))
-            let settings: [FanSetting] = (1...5).map(FanSetting.level) + [.auto]
-            for (index, fan) in settings.enumerated() {
-                let item = configured(NSMenuItem(), fan.title, #selector(pickFan(_:)), tag: index)
-                item.state = state.fan == fan ? .on : .off
-                options.addItem(item)
-            }
+    private func makeHeader() -> MenuHeaderView {
+        MenuHeaderView(model: model, expanded: expanded) { [weak self] block, _ in
+            MainActor.assumeIsolated { self?.toggle(block) }
         }
-        // À esquerda do painel inteiro (os dois blocos), alinhado ao topo do bloco.
-        let y = view.isFlipped ? rect.minY : view.bounds.height - rect.minY
-        options.popUp(positioning: nil, at: NSPoint(x: -options.size.width - 8, y: y), in: view)
+    }
+
+    private func toggle(_ block: HeaderBlock) {
+        expanded = expanded == block ? nil : block
+        render()
+    }
+
+    private func renderOptions(state: ACState?, controls: Bool) {
+        let open = controls ? expanded : nil
+        headerHost?.rootView = makeHeader()
+        modeHeader.isHidden = open != .mode
+        for (mode, item) in modeItems {
+            item.isHidden = open != .mode
+            item.state = state?.mode == mode ? .on : .off
+        }
+        fanHeader.isHidden = open != .fan
+        for (fan, item) in fanItems {
+            item.isHidden = open != .fan
+            item.state = state?.fan == fan ? .on : .off
+        }
     }
 
     // MARK: - Ações

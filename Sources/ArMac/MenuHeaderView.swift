@@ -1,7 +1,7 @@
 import ArMacCore
 import SwiftUI
 
-/// Bloco que abre um submenu de opções ao lado.
+/// Bloco que mostra as suas opções logo abaixo, dentro do próprio menu.
 enum HeaderBlock {
     case mode, fan
 }
@@ -12,6 +12,8 @@ struct MenuHeaderView: View {
     static let space = "menuHeader"
 
     let model: AppModel
+    /// Bloco com as opções abertas abaixo do topo (a seta do bloco vira ⌄).
+    var expanded: HeaderBlock?
     /// Clique num bloco: retângulo do bloco no espaço `space` (origem no topo à esquerda).
     let onBlock: (HeaderBlock, CGRect) -> Void
 
@@ -47,10 +49,12 @@ struct MenuHeaderView: View {
                     BlockTile(symbol: state?.mode?.symbol ?? "snowflake",
                               title: state?.mode.map(MenuText.modeTitle) ?? "—",
                               caption: "Modo",
+                              open: expanded == .mode,
                               highlighted: isOn) { onBlock(.mode, $0) }
                     BlockTile(symbol: "fan",
                               title: state?.fan?.title ?? "—",
                               caption: "Ventilação",
+                              open: expanded == .fan,
                               highlighted: false) { onBlock(.fan, $0) }
                 }
             }
@@ -102,6 +106,7 @@ private struct BlockTile: View {
     let symbol: String
     let title: String
     let caption: String
+    let open: Bool
     let highlighted: Bool
     let action: (CGRect) -> Void
     @State private var hover = false
@@ -121,7 +126,7 @@ private struct BlockTile: View {
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
-                        Text(caption + " ›")
+                        Text(caption + (open ? " ⌄" : " ›"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
