@@ -1,6 +1,6 @@
 import Foundation
 
-/// Fila de comandos do ar-condicionado: um por vez, com reenvio e divisão.
+/// Fila de comandos do ar-condicionado: um por vez, um recurso por comando, com reenvio das falhas passageiras.
 public actor ACController {
     private let api: ThinQAPI
     private let deviceID: String

@@ -4,12 +4,30 @@ import Observation
 /// Estado da tela: lê o aparelho de tempos em tempos, manda comandos e mostra erros.
 @MainActor @Observable
 public final class AppModel {
+    /// Tentativa de salvar um token novo (sobrevive à troca de tela da janela).
+    public enum TokenAttempt: Equatable, Sendable {
+        case idle, checking, rejected, keychainFailed
+
+        public var message: String? {
+            switch self {
+            case .idle, .checking: return nil
+            case .rejected: return "A LG recusou este token."
+            case .keychainFailed: return "Não deu para salvar o token no Keychain."
+            }
+        }
+    }
+
     public enum Connection: Equatable {
         case connecting
         case ok(lastRead: Date)
         case offline(lastRead: Date?)
         case invalidToken
+        /// Nenhum token guardado (primeira abertura).
+        case noToken
         case noDevice
+
+        /// Falta um token aceito (recusado ou nunca guardado).
+        public var needsToken: Bool { self == .invalidToken || self == .noToken }
     }
 
     // Intervalos (spec): consulta 30 s com o menu fechado, 5 s aberto; energia a cada 15 min.
@@ -18,14 +36,24 @@ public final class AppModel {
     public static let energyInterval: Duration = .seconds(15 * 60)
     public static let stepperDelay: Duration = .milliseconds(600)
     public static let bannerDuration: Duration = .seconds(3)
+    /// Ao abrir a seção Energia, busca de novo no máximo uma vez por minuto.
+    public static let energyRefreshThrottle: TimeInterval = 60
+    /// Ao sair durante o resfriamento rápido, espera no máximo isto pelas mudanças de fim.
+    public static let quitTimeout: Duration = .seconds(2)
 
     public private(set) var state: ACState?
     public private(set) var energy: EnergySummary?
     public private(set) var presets: [Preset]
     public private(set) var settings: AppSettings
-    public private(set) var connection: Connection = .connecting
+    public private(set) var connection: Connection = .connecting {
+        didSet { if connection.needsToken { needsToken = true } }
+    }
+    /// Falta um token aceito: a janela mostra a tela do token até uma tentativa dar certo.
+    public private(set) var needsToken = false
+    public private(set) var tokenAttempt: TokenAttempt = .idle
     public private(set) var banner: String?
     public private(set) var deviceAlias = ""
+    public private(set) var deviceModel = ""
     public private(set) var quickCool: QuickCool?
 
     @ObservationIgnored private let injectedAPI: ThinQAPI?
@@ -34,13 +62,19 @@ public final class AppModel {
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let tokenStore: TokenStore
     @ObservationIgnored private let settingsStore: SettingsStore
+    @ObservationIgnored private let presetStore: PresetStore
+    @ObservationIgnored private let makeClient: @Sendable (_ token: String, _ clientID: String) -> ThinQAPI
 
     @ObservationIgnored private var api: ThinQAPI?
     @ObservationIgnored private var controller: ACController?
     @ObservationIgnored private var energyService: EnergyService?
     @ObservationIgnored private var lastRead: Date?
     @ObservationIgnored private var menuOpen = false
+    @ObservationIgnored private var windowOpen = false
     @ObservationIgnored private var commandsInFlight = 0
+    /// Última busca de energia e o dia local a que ela se refere.
+    @ObservationIgnored private var lastEnergyLoad: Date?
+    @ObservationIgnored private var energyDay: Date?
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var energyTask: Task<Void, Never>?
@@ -58,13 +92,18 @@ public final class AppModel {
                 tokenStore: TokenStore,
                 settingsStore: SettingsStore,
                 presetStore: PresetStore,
-                calendar: Calendar = .current) {
+                calendar: Calendar = .current,
+                makeClient: @escaping @Sendable (_ token: String, _ clientID: String) -> ThinQAPI = {
+                    ThinQClient(token: $0, clientID: $1)
+                }) {
         injectedAPI = api
+        self.makeClient = makeClient
         self.clock = clock
         self.now = now
         self.calendar = calendar
         self.tokenStore = tokenStore
         self.settingsStore = settingsStore
+        self.presetStore = presetStore
         settings = settingsStore.load()
         presets = presetStore.load()
     }
@@ -90,9 +129,9 @@ public final class AppModel {
             if let injectedAPI {
                 api = injectedAPI
             } else if let token = tokenStore.token() {
-                api = ThinQClient(token: token, clientID: settings.clientID)
+                api = makeClient(token, settings.clientID)
             } else {
-                connection = .invalidToken
+                connection = .noToken
                 return
             }
         }
@@ -103,22 +142,55 @@ public final class AppModel {
         startEnergyLoop()
     }
 
-    public func saveToken(_ token: String) async {
+    /// Testa o token na LG; só se ela não recusar, grava e conecta.
+    /// Um token colado errado nunca apaga o bom. Sem rede, grava (não dá para saber).
+    /// O resultado também fica em `tokenAttempt`.
+    @discardableResult
+    public func saveToken(_ token: String) async -> TokenAttempt {
+        tokenAttempt = .checking
+        let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidate = injectedAPI ?? makeClient(trimmed, settings.clientID)
+        do {
+            _ = try await candidate.devices()
+        } catch let error as ThinQError where error.isInvalidToken {
+            tokenAttempt = .rejected
+            return tokenAttempt
+        } catch {
+            // Sem rede ou erro do servidor: grava e deixa as consultas tentarem.
+        }
         do {
             try tokenStore.save(token)
         } catch {
-            showBanner("Não deu para salvar o token.")
-            return
+            tokenAttempt = .keychainFailed
+            showBanner(TokenAttempt.keychainFailed.message ?? "")
+            return tokenAttempt
         }
         api = nil
         await start()
+        if connection.needsToken {
+            tokenAttempt = .rejected
+        } else {
+            tokenAttempt = .idle
+            needsToken = false
+        }
+        return tokenAttempt
     }
 
-    /// Menu ou janela abertos: consulta a cada 5 s; fechados: a cada 30 s.
+    /// Menu ou janela abertos: consulta a cada 5 s; os dois fechados: a cada 30 s.
     public func menuVisibility(_ open: Bool) {
-        guard open != menuOpen else { return }
+        let before = pollInterval
         menuOpen = open
-        if pollTask != nil { startPolling() }
+        restartPollingIfNeeded(was: before)
+    }
+
+    public func windowVisibility(_ open: Bool) {
+        let before = pollInterval
+        windowOpen = open
+        restartPollingIfNeeded(was: before)
+    }
+
+    private func restartPollingIfNeeded(was before: Duration) {
+        if pollInterval != before, pollTask != nil { startPolling() }
     }
 
     // MARK: - Comandos
@@ -175,13 +247,51 @@ public final class AppModel {
         }
     }
 
+    /// Campo vazio apaga a tarifa (a energia mostra só kWh).
     public func setTariff(text: String) {
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            settings.tariff = nil
+            settingsStore.save(settings)
+            return
+        }
         guard let value = AppSettings.parseTariff(text) else {
             showBanner("Tarifa inválida.")
             return
         }
         settings.tariff = value
         settingsStore.save(settings)
+    }
+
+    public func setShowTempInMenuBar(_ on: Bool) {
+        settings.showTempInMenuBar = on
+        settingsStore.save(settings)
+    }
+
+    /// Só guarda a escolha; o registro no sistema (`SMAppService`) fica com a janela.
+    public func setLaunchAtLogin(_ on: Bool) {
+        settings.launchAtLogin = on
+        settingsStore.save(settings)
+    }
+
+    // MARK: - Presets
+
+    /// Cria (id novo, no fim da lista) ou substitui no lugar (mesmo id) e grava.
+    public func savePreset(_ preset: Preset) {
+        if let i = presets.firstIndex(where: { $0.id == preset.id }) {
+            presets[i] = preset
+        } else {
+            presets.append(preset)
+        }
+        persistPresets()
+    }
+
+    public func deletePreset(id: UUID) {
+        presets.removeAll { $0.id == id }
+        persistPresets()
+    }
+
+    private func persistPresets() {
+        do { try presetStore.save(presets) } catch { showBanner("Não deu para salvar os presets.") }
     }
 
     /// Custo em reais com a tarifa dos ajustes, por exemplo "R$ 0,95"; `nil` sem tarifa.
@@ -207,6 +317,7 @@ public final class AppModel {
                 return
             }
             deviceAlias = found.alias
+            deviceModel = found.model
             controller = ACController(api: api, deviceID: found.id, sleep: { [clock] seconds in
                 try? await clock.sleep(for: .milliseconds(Int(seconds * 1000)))
             })
@@ -216,6 +327,14 @@ public final class AppModel {
             return
         }
         await refreshState()
+        // Passou da meia-noite: "Hoje" precisa ser o dia novo, sem esperar os 15 min.
+        if let energyDay, calendar.startOfDay(for: now()) != energyDay { await loadEnergy() }
+    }
+
+    /// Ao abrir a seção Energia: busca de novo, no máximo uma vez por minuto.
+    public func refreshEnergy() async {
+        if let lastEnergyLoad, now().timeIntervalSince(lastEnergyLoad) < Self.energyRefreshThrottle { return }
+        await loadEnergy()
     }
 
     private func refreshState() async {
@@ -236,8 +355,11 @@ public final class AppModel {
 
     private func loadEnergy() async {
         guard let energyService else { return }
+        let today = now()
+        lastEnergyLoad = today
         do {
-            energy = try await energyService.load(today: now())
+            energy = try await energyService.load(today: today)
+            energyDay = calendar.startOfDay(for: today)
         } catch let error as ThinQError where error.isInvalidToken {
             markInvalidToken()
         } catch {
@@ -287,8 +409,10 @@ public final class AppModel {
             return true
         } catch {
             commandsInFlight -= 1
+            // Num preset, as partes antes da falha já mudaram o ar: desfaz e lê o estado real.
             state = previous
             handleCommandError(error)
+            if connection != .invalidToken { await refreshState() }
             return false
         }
     }
@@ -305,7 +429,7 @@ public final class AppModel {
         switch e {
         case .offline:
             connection = .offline(lastRead: lastRead)
-            showBanner("Sem conexão. Nada mudou no ar.")
+            showBanner("Sem conexão. Confira o estado do ar.")
         case .api(code: "2304", _):
             showBanner("Ligue o ar primeiro.")
         case .api(code: "1222", _):
@@ -324,7 +448,9 @@ public final class AppModel {
         case .fan(let f): return s.fan == f
         case .swing(let on): return s.swing == on
         case .light(let on): return s.light == on
-        case .startAt, .stopAt, .cancelStart, .cancelStop: return false
+        case .cancelStart: return s.startAt == nil
+        case .cancelStop: return s.stopAt == nil
+        case .startAt, .stopAt: return false
         }
     }
 
@@ -371,6 +497,25 @@ public final class AppModel {
         }
     }
 
+    /// Ao sair: se o resfriamento rápido está ativo, manda as mudanças de fim
+    /// (alvo e ventilação de antes) e espera no máximo `quitTimeout`.
+    public func finishQuickCoolBeforeQuit() async {
+        guard let qc = quickCool else { return }
+        cancelQuickCool()
+        // O que terminar primeiro (envio ou prazo) libera a saída; o outro é abandonado.
+        let gate = OnceGate()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            Task { @MainActor in
+                await self.perform(qc.finishChanges())
+                if gate.open() { done.resume() }
+            }
+            Task { @MainActor [clock] in
+                try? await clock.sleep(for: Self.quitTimeout)
+                if gate.open() { done.resume() }
+            }
+        }
+    }
+
     /// Ação manual durante o resfriamento rápido: para sem mandar as mudanças de fim.
     private func cancelQuickCool() {
         quickCool = nil
@@ -380,7 +525,7 @@ public final class AppModel {
 
     // MARK: - Laços
 
-    private var pollInterval: Duration { menuOpen ? Self.openPollInterval : Self.closedPollInterval }
+    private var pollInterval: Duration { menuOpen || windowOpen ? Self.openPollInterval : Self.closedPollInterval }
 
     private func startPolling() {
         pollTask?.cancel()
@@ -418,6 +563,13 @@ public final class AppModel {
             self?.banner = nil
         }
     }
+}
+
+/// Abre uma vez só: o primeiro `open()` devolve `true`.
+private final class OnceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    func open() -> Bool { lock.withLock { defer { opened = true }; return !opened } }
 }
 
 /// Keychain em memória: o modo demonstração nunca grava no Keychain real.

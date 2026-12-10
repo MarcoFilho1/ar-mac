@@ -1,0 +1,415 @@
+import AppKit
+import ArMacCore
+import Observation
+import SwiftUI
+
+/// Seção da janela completa (Task 11).
+enum WindowSection: String {
+    case energy, timers, presets, settings
+}
+
+/// Ícone na barra de menus e o menu (spec §6.1, opção 2).
+@MainActor
+final class StatusMenu: NSObject, NSMenuDelegate {
+    private let model: AppModel
+    private let openWindow: (WindowSection) -> Void
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let menu = NSMenu()
+
+    // Itens fixos: criados uma vez e atualizados no lugar (o menu pode estar aberto).
+    private let headerItem = NSMenuItem()
+    private let headerSeparator = NSMenuItem.separator()
+    private let bannerItem = NSMenuItem()
+    private let swingItem = NSMenuItem()
+    private let swingOn = NSMenuItem()
+    private let swingOff = NSMenuItem()
+    private let timerItem = NSMenuItem()
+    private var quickTimerItems: [(minutes: Int, item: NSMenuItem)] = []
+    private let stopAtItem = NSMenuItem()
+    private let startAtItem = NSMenuItem()
+    private let cancelTimerItem = NSMenuItem()
+    private let presetsItem = NSMenuItem()
+    private let presetsMenu = NSMenu()
+    private var shownPresets: [Preset]?
+    private let energyItem = NSMenuItem()
+    private let energyToday = NSMenuItem()
+    private let energyYesterday = NSMenuItem()
+    private let energyMonth = NSMenuItem()
+    private let energyBarsItem = NSMenuItem()
+    private let energyBarsSeparator = NSMenuItem.separator()
+    private let lightItem = NSMenuItem()
+    private let windowSeparator = NSMenuItem.separator()
+    private let openWindowItem = NSMenuItem()
+    private let settingsItem = NSMenuItem()
+    private let statusSeparator = NSMenuItem.separator()
+    private let statusLineItem = NSMenuItem()
+    private let tokenItem = NSMenuItem()
+    private let tokenSeparator = NSMenuItem.separator()
+    private let quitItem = NSMenuItem()
+
+    /// Coluna do texto à direita nas linhas do menu principal e dos submenus.
+    private static let mainTab: CGFloat = 238
+    private static let subTab: CGFloat = 210
+
+    init(model: AppModel, openWindow: @escaping (WindowSection) -> Void) {
+        self.model = model
+        self.openWindow = openWindow
+        super.init()
+        if let button = statusItem.button {
+            let image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "ar-mac")
+            image?.isTemplate = true
+            button.image = image
+            button.imagePosition = .imageLeading
+        }
+        buildMenu()
+        statusItem.menu = menu
+        observe()
+    }
+
+    /// Atalho global: abre o menu como um clique no ícone.
+    func open() {
+        statusItem.button?.performClick(nil)
+    }
+
+    // MARK: - NSMenuDelegate
+
+    func menuWillOpen(_ menu: NSMenu) {
+        model.menuVisibility(true)
+        render() // horários do timer calculados a partir de agora
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        model.menuVisibility(false)
+    }
+
+    // MARK: - Observação
+
+    /// Redesenha a cada mudança do modelo. Roda nos modos `.common` do run loop para
+    /// atualizar também com o menu aberto (modo de rastreamento de eventos).
+    private func observe() {
+        withObservationTracking {
+            render()
+        } onChange: { [weak self] in
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { self?.observe() }
+            }
+        }
+    }
+
+    // MARK: - Montagem
+
+    private func buildMenu() {
+        menu.delegate = self
+        menu.autoenablesItems = false
+
+        let header = NSHostingView(rootView: MenuHeaderView(model: model) { [weak self] block, rect in
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { self?.showBlock(block, at: rect) }
+            }
+        })
+        header.frame = NSRect(origin: .zero, size: header.fittingSize)
+        headerItem.view = header
+
+        bannerItem.isEnabled = false
+        bannerItem.image = symbol("exclamationmark.triangle.fill", color: .systemOrange)
+
+        // Movimento do vento
+        swingItem.image = symbol("arrow.up.and.down")
+        swingItem.submenu = submenu([
+            configured(swingOn, "Ligado (sobe e desce)", #selector(pickSwing(_:)), tag: 1),
+            configured(swingOff, "Desligado", #selector(pickSwing(_:)), tag: 0),
+        ])
+
+        // Timer
+        timerItem.image = symbol("timer")
+        quickTimerItems = TimerPlanner.quickOptions.map { minutes in
+            (minutes, configured(NSMenuItem(), "", #selector(pickQuickTimer(_:)), tag: minutes))
+        }
+        let timerNote = noteItem("O próprio ar guarda o horário. Funciona com o Mac desligado.")
+        timerItem.submenu = submenu([.sectionHeader(title: "Desligar daqui a")] + quickTimerItems.map(\.item) + [
+            .separator(),
+            .sectionHeader(title: "Por horário"),
+            configured(stopAtItem, "", #selector(openTimers)),
+            configured(startAtItem, "", #selector(openTimers)),
+            .separator(),
+            configured(cancelTimerItem, "", #selector(cancelTimer)),
+            .separator(),
+            timerNote,
+        ])
+
+        // Presets
+        presetsItem.image = symbol("sparkles")
+        presetsItem.title = "Presets"
+        presetsMenu.autoenablesItems = false
+        presetsItem.submenu = presetsMenu
+
+        // Energia
+        energyItem.image = symbol("bolt")
+        for item in [energyToday, energyYesterday, energyMonth] { item.isEnabled = false }
+        energyItem.submenu = submenu([
+            energyToday, energyYesterday, energyMonth,
+            energyBarsSeparator, energyBarsItem,
+            .separator(),
+            configured(NSMenuItem(), "Ver detalhes na janela…", #selector(openEnergy)),
+        ])
+
+        configured(lightItem, "Luz do visor", #selector(toggleLight))
+        lightItem.image = symbol("lightbulb")
+
+        configured(openWindowItem, "Abrir janela…", #selector(openMain))
+        openWindowItem.keyEquivalent = "o"
+        configured(settingsItem, "Ajustes…", #selector(openSettings))
+        settingsItem.keyEquivalent = ","
+        statusLineItem.isEnabled = false
+        configured(tokenItem, "Token inválido — abrir Ajustes…", #selector(openSettings))
+        tokenItem.image = symbol("key", color: .systemRed)
+        configured(quitItem, "Sair", #selector(quit))
+        quitItem.keyEquivalent = "q"
+
+        for item in [headerItem, headerSeparator, bannerItem, swingItem, timerItem, presetsItem,
+                     energyItem, lightItem, windowSeparator, openWindowItem, settingsItem,
+                     tokenItem, tokenSeparator, quitItem, statusSeparator, statusLineItem] {
+            menu.addItem(item)
+        }
+    }
+
+    @discardableResult
+    private func configured(_ item: NSMenuItem, _ title: String, _ action: Selector, tag: Int = 0) -> NSMenuItem {
+        item.title = title
+        item.action = action
+        item.target = self
+        item.tag = tag
+        item.keyEquivalent = ""
+        return item
+    }
+
+    private func submenu(_ items: [NSMenuItem]) -> NSMenu {
+        let m = NSMenu()
+        m.autoenablesItems = false
+        items.forEach(m.addItem)
+        return m
+    }
+
+    private func symbol(_ name: String, color: NSColor? = nil, pointSize: CGFloat? = nil) -> NSImage? {
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        var config: NSImage.SymbolConfiguration?
+        if let pointSize { config = .init(pointSize: pointSize, weight: .regular) }
+        if let color {
+            let palette = NSImage.SymbolConfiguration(paletteColors: [color])
+            config = config?.applying(palette) ?? palette
+        }
+        guard let config else { return image }
+        return image?.withSymbolConfiguration(config)
+    }
+
+    /// Texto à esquerda e, à direita na coluna `tab`, um texto secundário.
+    private func row(_ left: String, _ right: String?, tab: CGFloat) -> NSAttributedString {
+        let font = NSFont.menuFont(ofSize: 0)
+        let s = NSMutableAttributedString(string: left, attributes: [.font: font])
+        if let right, !right.isEmpty {
+            let p = NSMutableParagraphStyle()
+            p.tabStops = [NSTextTab(textAlignment: .right, location: tab)]
+            s.append(NSAttributedString(string: "\t" + right, attributes: [
+                .font: font, .foregroundColor: NSColor.secondaryLabelColor]))
+            s.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: s.length))
+        }
+        return s
+    }
+
+    /// Nota de rodapé de submenu em duas linhas, desabilitada.
+    private func noteItem(_ text: String) -> NSMenuItem {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = .systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        label.preferredMaxLayoutWidth = 222
+        let size = label.fittingSize
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 250, height: size.height + 8))
+        label.frame = NSRect(x: 14, y: 4, width: 222, height: size.height)
+        container.addSubview(label)
+        let item = NSMenuItem()
+        item.view = container
+        item.isEnabled = false
+        return item
+    }
+
+    // MARK: - Atualização
+
+    private func render() {
+        let state = model.state
+        let connection = model.connection
+        let invalid = connection.needsToken
+
+        if let button = statusItem.button {
+            let title = invalid ? nil : MenuText.statusItemTitle(state: state, showTemp: model.settings.showTempInMenuBar)
+            button.title = title ?? ""
+        }
+
+        let normalItems = [headerItem, headerSeparator, swingItem, timerItem, presetsItem, energyItem,
+                           lightItem, windowSeparator, openWindowItem, settingsItem,
+                           statusSeparator, statusLineItem]
+        for item in normalItems { item.isHidden = invalid }
+        tokenItem.isHidden = !invalid
+        tokenItem.title = connection == .noToken ? "Sem token — abrir Ajustes…" : "Token inválido — abrir Ajustes…"
+        tokenSeparator.isHidden = !invalid
+        let banner = model.banner
+        bannerItem.isHidden = invalid || banner == nil
+        bannerItem.title = banner ?? ""
+        guard !invalid else { return }
+
+        let on = state?.power ?? false
+        let controls = on && state != nil
+
+        // Movimento do vento
+        swingItem.attributedTitle = row("Movimento do vento", state?.swing.map { $0 ? "Ligado" : "Desligado" }, tab: Self.mainTab)
+        swingItem.isEnabled = controls
+        swingOn.state = state?.swing == true ? .on : .off
+        swingOff.state = state?.swing == false ? .on : .off
+
+        // Timer
+        let timerText = MenuText.timerText(state)
+        timerItem.attributedTitle = row("Timer", timerText, tab: Self.mainTab)
+        let now = Date()
+        for (minutes, item) in quickTimerItems {
+            let at = TimerPlanner.stopTime(afterMinutes: minutes, now: now, calendar: .current)
+            item.attributedTitle = row(TimerPlanner.optionTitle(minutes), "às " + at.label, tab: Self.subTab)
+        }
+        stopAtItem.attributedTitle = row("Desligar às…", state?.stopAt?.label, tab: Self.subTab)
+        startAtItem.attributedTitle = row("Ligar às…", state?.startAt?.label, tab: Self.subTab)
+        cancelTimerItem.attributedTitle = row("Cancelar timer", timerText, tab: Self.subTab)
+        cancelTimerItem.isEnabled = timerText != nil
+
+        // Presets
+        renderPresets()
+
+        // Energia
+        renderEnergy()
+
+        lightItem.state = state?.light == true ? .on : .off
+        lightItem.isEnabled = controls
+
+        // Linha de estado
+        let conn = MenuText.connection(connection, now: now, calendar: .current)
+        statusLineItem.attributedTitle = row(conn, timerText, tab: Self.mainTab)
+        statusLineItem.image = symbol("circle.fill", color: dotColor(connection), pointSize: 7)
+    }
+
+    private func dotColor(_ c: AppModel.Connection) -> NSColor {
+        switch c {
+        case .ok: return .systemGreen
+        case .connecting: return .systemYellow
+        case .offline, .noDevice, .invalidToken, .noToken: return .systemRed
+        }
+    }
+
+    private func renderPresets() {
+        let presets = model.presets
+        guard presets != shownPresets else { return }
+        shownPresets = presets
+        presetsMenu.removeAllItems()
+        for (index, preset) in presets.enumerated() {
+            let item = configured(NSMenuItem(), "", #selector(pickPreset(_:)), tag: index)
+            item.attributedTitle = row(preset.name, MenuText.presetSummary(preset), tab: Self.subTab)
+            item.image = symbol(preset.symbol)
+            presetsMenu.addItem(item)
+        }
+        if presets.contains(where: { $0.quickCoolTarget != nil }) {
+            presetsMenu.addItem(.separator())
+            presetsMenu.addItem(noteItem("Resfriamento rápido: força máxima até o quarto chegar na temperatura, depois mantém."))
+        }
+    }
+
+    private func renderEnergy() {
+        let tariff = model.settings.tariff
+        guard let energy = model.energy else {
+            energyItem.attributedTitle = row("Hoje", "—", tab: Self.mainTab)
+            energyToday.attributedTitle = row("Sem dados de energia ainda", nil, tab: Self.subTab)
+            energyYesterday.isHidden = true
+            energyMonth.isHidden = true
+            energyBarsItem.isHidden = true
+            energyBarsSeparator.isHidden = true
+            return
+        }
+        let today = MenuText.energy(wh: energy.todayWh, tariff: tariff)
+        energyItem.attributedTitle = row("Hoje", today, tab: Self.mainTab)
+        energyToday.attributedTitle = row("Hoje", today, tab: Self.subTab)
+        energyYesterday.isHidden = false
+        energyYesterday.attributedTitle = row("Ontem", energy.yesterdayWh.map { MenuText.energy(wh: $0, tariff: tariff) } ?? "—",
+                                              tab: Self.subTab)
+        energyMonth.isHidden = false
+        let monthName = energy.months.last.map { MenuText.monthName($0.month) } ?? "Mês"
+        energyMonth.attributedTitle = row(monthName, MenuText.energy(wh: energy.monthWh, tariff: tariff), tab: Self.subTab)
+        energyBarsItem.isHidden = energy.months.isEmpty
+        energyBarsSeparator.isHidden = energy.months.isEmpty
+        if let host = energyBarsItem.view as? NSHostingView<MenuEnergyBars> {
+            host.rootView = MenuEnergyBars(months: energy.months)
+            host.frame.size = host.fittingSize
+        } else {
+            let host = NSHostingView(rootView: MenuEnergyBars(months: energy.months))
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            energyBarsItem.view = host
+        }
+    }
+
+    // MARK: - Blocos Modo e Ventilação
+
+    private func showBlock(_ block: HeaderBlock, at rect: CGRect) {
+        guard let view = headerItem.view, let state = model.state else { return }
+        let options = NSMenu()
+        options.autoenablesItems = false
+        switch block {
+        case .mode:
+            options.addItem(.sectionHeader(title: "Modo"))
+            for mode in ACMode.allCases {
+                let item = configured(NSMenuItem(), MenuText.modeTitle(mode), #selector(pickMode(_:)))
+                item.representedObject = mode.rawValue
+                item.image = symbol(mode.symbol)
+                item.state = state.mode == mode ? .on : .off
+                options.addItem(item)
+            }
+        case .fan:
+            options.addItem(.sectionHeader(title: "Ventilação"))
+            let settings: [FanSetting] = (1...5).map(FanSetting.level) + [.auto]
+            for (index, fan) in settings.enumerated() {
+                let item = configured(NSMenuItem(), fan.title, #selector(pickFan(_:)), tag: index)
+                item.state = state.fan == fan ? .on : .off
+                options.addItem(item)
+            }
+        }
+        // À esquerda do painel inteiro (os dois blocos), alinhado ao topo do bloco.
+        let y = view.isFlipped ? rect.minY : view.bounds.height - rect.minY
+        options.popUp(positioning: nil, at: NSPoint(x: -options.size.width - 8, y: y), in: view)
+    }
+
+    // MARK: - Ações
+
+    @objc private func pickMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let mode = ACMode(rawValue: raw) else { return }
+        model.setMode(mode)
+    }
+
+    @objc private func pickFan(_ sender: NSMenuItem) {
+        model.setFan(sender.tag < 5 ? .level(sender.tag + 1) : .auto)
+    }
+
+    @objc private func pickSwing(_ sender: NSMenuItem) { model.setSwing(sender.tag == 1) }
+
+    @objc private func pickQuickTimer(_ sender: NSMenuItem) { model.stopIn(minutes: sender.tag) }
+
+    @objc private func cancelTimer() {
+        if model.state?.stopAt != nil { model.setStop(nil) }
+        if model.state?.startAt != nil { model.setStart(nil) }
+    }
+
+    @objc private func pickPreset(_ sender: NSMenuItem) {
+        guard model.presets.indices.contains(sender.tag) else { return }
+        model.apply(model.presets[sender.tag])
+    }
+
+    @objc private func toggleLight() { model.setLight(!(model.state?.light ?? false)) }
+
+    @objc private func openTimers() { openWindow(.timers) }
+    @objc private func openEnergy() { openWindow(.energy) }
+    @objc private func openMain() { openWindow(.energy) }
+    @objc private func openSettings() { openWindow(.settings) }
+    @objc private func quit() { NSApp.terminate(nil) }
+}

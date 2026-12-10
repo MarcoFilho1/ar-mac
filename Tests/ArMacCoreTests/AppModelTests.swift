@@ -180,7 +180,7 @@ private struct Harness {
     #expect(h.model.connection == .offline(lastRead: date(14, 0)))
 
     await h.model.setPower(false).value
-    #expect(h.model.banner == "Sem conexão. Nada mudou no ar.")
+    #expect(h.model.banner == "Sem conexão. Confira o estado do ar.")
     #expect(h.model.state?.power == true)
 }
 
@@ -299,8 +299,12 @@ private struct Harness {
     h.model.setTariff(text: "R$ 1,10")
     #expect(h.model.settings.tariff == Decimal(string: "1.10"))
     #expect(h.model.costText(wh: 1000) == "R$ 1,10")
-    h.model.setTariff(text: "")
+    h.model.setTariff(text: "abc")
     #expect(h.model.settings.tariff == Decimal(string: "1.10"))
+    // Campo vazio apaga a tarifa: a energia mostra só kWh e o convite para preencher.
+    h.model.setTariff(text: "  ")
+    #expect(h.model.settings.tariff == nil)
+    #expect(h.model.costText(wh: 1000) == nil)
 }
 
 @MainActor @Test func commandOnInvalidTokenStopsPolling() async {
@@ -347,7 +351,7 @@ private struct Harness {
     #expect(h.fake.stateCalls == calls)
 }
 
-@MainActor @Test func noTokenMeansInvalidToken() async {
+@MainActor @Test func noTokenAtFirstLaunch() async {
     let suite = "armac-test-\(UUID().uuidString)"
     let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
                          tokenStore: TokenStore(backend: MemoryKeychain()),
@@ -356,7 +360,8 @@ private struct Harness {
                             .appendingPathComponent(suite).appendingPathComponent("p.json")),
                          calendar: fortaleza)
     await model.start()
-    #expect(model.connection == .invalidToken)
+    #expect(model.connection == .noToken)
+    #expect(model.needsToken)
 }
 
 @MainActor @Test func noDevice() async {
@@ -378,4 +383,280 @@ private struct Harness {
     #expect(state.power == true)
     #expect(state.fan == .auto)
     #expect(state.stopAt == HourMinute(hour: 1, minute: 30))
+}
+
+@MainActor @Test func presetsSaveUpdateDeleteAndPersist() throws {
+    let suite = "armac-test-\(UUID().uuidString)"
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(suite).appendingPathComponent("p.json")
+    let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                         tokenStore: TokenStore(backend: MemoryKeychain()),
+                         settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite)!),
+                         presetStore: PresetStore(fileURL: url),
+                         calendar: fortaleza)
+    let count = Preset.defaults.count
+    var novo = Preset(id: UUID(), name: "Leitura", symbol: "book", changes: [.target(24.5), .fan(.auto)])
+    model.savePreset(novo)
+    #expect(model.presets.count == count + 1)
+    #expect(model.presets.last == novo)
+
+    novo.name = "Leitura à noite"
+    model.savePreset(novo)
+    #expect(model.presets.count == count + 1)
+    #expect(model.presets.last?.name == "Leitura à noite")
+
+    model.deletePreset(id: Preset.defaults[0].id)
+    #expect(model.presets.count == count)
+    #expect(model.presets.first?.id == Preset.defaults[1].id)
+
+    let reloaded = PresetStore(fileURL: url).load()
+    #expect(reloaded == model.presets)
+}
+
+@MainActor @Test func appSettingsTogglesPersist() {
+    let suite = "armac-test-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                         tokenStore: TokenStore(backend: MemoryKeychain()),
+                         settingsStore: SettingsStore(defaults: defaults),
+                         presetStore: PresetStore(fileURL: FileManager.default.temporaryDirectory
+                            .appendingPathComponent(suite).appendingPathComponent("p.json")),
+                         calendar: fortaleza)
+    model.setShowTempInMenuBar(false)
+    model.setLaunchAtLogin(true)
+    #expect(model.settings.showTempInMenuBar == false)
+    #expect(model.settings.launchAtLogin == true)
+    let saved = SettingsStore(defaults: defaults).load()
+    #expect(saved.showTempInMenuBar == false)
+    #expect(saved.launchAtLogin == true)
+}
+
+@MainActor @Test func deviceModelComesFromDeviceList() async {
+    let h = Harness()
+    h.fake.deviceList = .array([.object([
+        "deviceId": .string("DEVICE-1"),
+        "deviceInfo": .object(["deviceType": .string("DEVICE_AIR_CONDITIONER"),
+                               "alias": .string("Sala de teste"), "modelName": .string("RAC_TEST")]),
+    ])])
+    await h.model.start()
+    #expect(h.model.deviceAlias == "Sala de teste")
+    #expect(h.model.deviceModel == "RAC_TEST")
+}
+
+@MainActor @Test func windowKeepsFastPollingAfterMenuCloses() async {
+    let h = Harness()
+    await h.model.start()
+    #expect(h.fake.stateCalls == 1)
+    h.model.windowVisibility(true)
+    h.model.menuVisibility(true)
+    h.model.menuVisibility(false)
+    await h.advance(.seconds(5))
+    await h.waitUntil { h.fake.stateCalls == 2 }
+    #expect(h.fake.stateCalls == 2)
+
+    h.model.windowVisibility(false)
+    await h.advance(.seconds(5))
+    #expect(h.fake.stateCalls == 2)
+    await h.advance(.seconds(25))
+    await h.waitUntil { h.fake.stateCalls == 3 }
+    #expect(h.fake.stateCalls == 3)
+}
+
+/// Keychain que recusa gravar.
+private struct FailingKeychain: KeychainBackend {
+    func read(service: String) -> String? { nil }
+    func write(service: String, value: String) throws { throw KeychainError(status: -25293) }
+}
+
+@MainActor @Test func rejectedTokenKeepsOnboardingWithError() async {
+    let h = Harness()
+    h.fake.devicesError = .api(code: "1103", message: "INVALID_TOKEN")
+    await h.model.start()
+    let result = await h.model.saveToken("token-ruim")
+    #expect(result == .rejected)
+    #expect(h.model.tokenAttempt == .rejected)
+    #expect(h.model.needsToken)
+    #expect(h.model.connection == .invalidToken)
+    #expect(h.model.tokenAttempt.message == "A LG recusou este token.")
+}
+
+@MainActor @Test func keychainFailureIsReported() async {
+    let suite = "armac-test-\(UUID().uuidString)"
+    let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                         tokenStore: TokenStore(backend: FailingKeychain()),
+                         settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite)!),
+                         presetStore: PresetStore(fileURL: FileManager.default.temporaryDirectory
+                            .appendingPathComponent(suite).appendingPathComponent("p.json")),
+                         calendar: fortaleza,
+                         makeClient: { _, _ in FakeThinQ() })
+    await model.start()
+    #expect(model.needsToken)
+    let result = await model.saveToken("qualquer")
+    #expect(result == .keychainFailed)
+    #expect(model.tokenAttempt.message == "Não deu para salvar o token no Keychain.")
+    #expect(model.needsToken)
+}
+
+@MainActor @Test func acceptedTokenLeavesOnboarding() async {
+    let h = Harness()
+    h.fake.devicesError = .api(code: "1103", message: "INVALID_TOKEN")
+    await h.model.start()
+    #expect(h.model.needsToken)
+    h.fake.devicesError = nil
+    let result = await h.model.saveToken("token-bom")
+    #expect(result == .idle)
+    #expect(h.model.tokenAttempt == .idle)
+    #expect(h.model.tokenAttempt.message == nil)
+    #expect(!h.model.needsToken)
+    #expect(h.model.connection == .ok(lastRead: date(14, 0)))
+}
+
+// MARK: - Revisão final
+
+/// Modelo sem API injetada: cada token vira um FakeThinQ; "token-ruim" é recusado pela LG.
+@MainActor
+private func tokenModel(store: TokenStore, offline: Bool = false) -> AppModel {
+    let suite = "armac-test-\(UUID().uuidString)"
+    return AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                    tokenStore: store,
+                    settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite)!),
+                    presetStore: PresetStore(fileURL: FileManager.default.temporaryDirectory
+                        .appendingPathComponent(suite).appendingPathComponent("p.json")),
+                    calendar: fortaleza,
+                    makeClient: { token, _ in
+                        let fake = FakeThinQ()
+                        fake.deviceList = .array([.object([
+                            "deviceId": .string("DEVICE-1"),
+                            "deviceInfo": .object(["deviceType": .string("DEVICE_AIR_CONDITIONER")]),
+                        ])])
+                        fake.stateValue = acState()
+                        if token == "token-ruim" { fake.devicesError = .api(code: "1103", message: "INVALID_TOKEN") }
+                        if offline { fake.devicesError = .offline }
+                        return fake
+                    })
+}
+
+@MainActor @Test func badTokenKeepsTheOldOne() async throws {
+    let store = TokenStore(backend: MemoryKeychain())
+    try store.save("token-velho")
+    let model = tokenModel(store: store)
+    await model.start()
+    #expect(model.connection == .ok(lastRead: date(14, 0)))
+    let result = await model.saveToken("token-ruim")
+    #expect(result == .rejected)
+    #expect(model.tokenAttempt.message == "A LG recusou este token.")
+    #expect(store.token() == "token-velho")
+    #expect(model.connection == .ok(lastRead: date(14, 0)))
+    #expect(!model.needsToken)
+}
+
+@MainActor @Test func goodTokenReplacesTheOldOne() async throws {
+    let store = TokenStore(backend: MemoryKeychain())
+    try store.save("token-velho")
+    let model = tokenModel(store: store)
+    await model.start()
+    let result = await model.saveToken(" token-novo \n")
+    #expect(result == .idle)
+    #expect(store.token() == "token-novo")
+    #expect(model.connection == .ok(lastRead: date(14, 0)))
+}
+
+@MainActor @Test func tokenIsSavedWhenOffline() async {
+    let store = TokenStore(backend: MemoryKeychain())
+    let model = tokenModel(store: store, offline: true)
+    await model.start()
+    #expect(model.connection == .noToken)
+    let result = await model.saveToken("token-novo")
+    #expect(result == .idle)
+    #expect(store.token() == "token-novo")
+    #expect(model.connection == .offline(lastRead: nil))
+}
+
+@MainActor @Test func presetFailureMidwayShowsTheRealState() async {
+    let fake = FakeThinQ(controlResults: [.success(()), .failure(.api(code: "2201", message: "x"))])
+    let h = Harness(fake: fake, at: date(22, 30))
+    await h.model.start()
+    // A primeira parte (alvo 25) chegou ao ar; a segunda (ventilação) falhou.
+    fake.stateValue = acState(target: 25)
+    await h.model.apply(Preset.defaults[0]).value
+    #expect(fake.controls.count == 2)
+    #expect(h.model.banner == "O ar recusou o comando.")
+    #expect(h.model.state?.target == 25)
+    #expect(h.model.state?.fan == .level(5))
+}
+
+@MainActor @Test func cancelTimerWithoutTimerSendsNothing() async {
+    let h = Harness()
+    await h.model.start()
+    await h.model.setStart(nil).value
+    await h.model.setStop(nil).value
+    #expect(h.fake.controls.isEmpty)
+}
+
+@MainActor @Test func cancelTimerWithTimerIsSent() async {
+    var state = acState()
+    if case .object(var o) = state {
+        o["timer"] = .object(["absoluteStartTimer": .string("UNSET"), "absoluteStopTimer": .string("SET"),
+                              "absoluteHourToStop": .number(23), "absoluteMinuteToStop": .number(0)])
+        state = .object(o)
+    }
+    let h = Harness(state: state)
+    await h.model.start()
+    #expect(h.model.state?.stopAt == HourMinute(hour: 23, minute: 0))
+    await h.model.setStop(nil).value
+    #expect(h.fake.controls == [["timer": ["absoluteStopTimer": .string("UNSET")]]])
+}
+
+@MainActor @Test func refreshEnergyAtMostOncePerMinute() async {
+    let h = Harness()
+    await h.model.start()
+    #expect(h.fake.energyQueries.count == 2)
+    await h.model.refreshEnergy()
+    #expect(h.fake.energyQueries.count == 2)
+    h.now.value = date(14, 1).addingTimeInterval(1)
+    await h.model.refreshEnergy()
+    #expect(h.fake.energyQueries.count == 4)
+}
+
+@MainActor @Test func energyReloadsWhenTheDayChanges() async {
+    let h = Harness(at: date(23, 59))
+    await h.model.start()
+    #expect(h.fake.energyQueries.count == 2)
+    h.now.value = date(23, 59).addingTimeInterval(90)
+    await h.advance(.seconds(30))
+    await h.waitUntil { h.fake.energyQueries.count == 4 }
+    #expect(h.fake.energyQueries.count == 4)
+    #expect(h.fake.energyQueries.last?.end == "202612")
+    #expect(h.fake.energyQueries[2].end == "20261211")
+}
+
+@MainActor @Test func energyDoesNotReloadOnSameDayPoll() async {
+    let h = Harness()
+    await h.model.start()
+    await h.advance(.seconds(30))
+    await h.waitUntil { h.fake.stateCalls == 2 }
+    #expect(h.fake.energyQueries.count == 2)
+}
+
+@MainActor @Test func quittingDuringQuickCoolRestoresSettings() async {
+    let h = Harness(state: acState(room: 30, windStep: 3))
+    await h.model.start()
+    await h.model.apply(Preset.defaults[3]).value
+    #expect(h.model.quickCool != nil)
+    // O ar já está a 16° no nível 5 quando o Mac sai.
+    h.fake.stateValue = acState(target: 16, room: 28, windStep: 5)
+    await h.advance(.seconds(30), sleepers: 3)
+    await h.waitUntil { h.model.state?.fan == .level(5) }
+    await h.model.finishQuickCoolBeforeQuit()
+    #expect(h.model.quickCool == nil)
+    #expect(Array(h.fake.controls.dropFirst(2)) == [
+        ["temperature": ["targetTemperature": .number(23)]],
+        ["airFlow": ["windStep": .number(3)]],
+    ])
+}
+
+@MainActor @Test func quittingWithoutQuickCoolSendsNothing() async {
+    let h = Harness()
+    await h.model.start()
+    await h.model.finishQuickCoolBeforeQuit()
+    #expect(h.fake.controls.isEmpty)
 }

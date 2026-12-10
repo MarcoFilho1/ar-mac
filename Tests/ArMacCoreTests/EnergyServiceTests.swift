@@ -35,5 +35,6 @@ private func response(_ list: [(String, Int)]) -> JSONValue {
     #expect(s.todayWh == 956)
     #expect(s.yesterdayWh == 806)
     #expect(s.monthWh == 1762)
-    #expect(s.projectionWh == 27311)
+    // Hoje (dia 10) não acabou: a projeção usa só o dia 9 (806 × 31).
+    #expect(s.projectionWh == 24986)
 }
