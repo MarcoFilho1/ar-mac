@@ -8,6 +8,13 @@ struct TokenOnboardingView: View {
     @State private var connecting = false
     @State private var tried = false
 
+    /// Erro curto depois de tentar: token recusado pela LG ou não gravado no Keychain.
+    private var errorText: String? {
+        guard tried, !connecting else { return nil }
+        if model.connection == .invalidToken { return "A LG recusou este token. Confira e tente de novo." }
+        return model.banner
+    }
+
     private var canConnect: Bool { !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !connecting }
 
     var body: some View {
@@ -31,21 +38,24 @@ struct TokenOnboardingView: View {
                         .labelsHidden()
                         .onSubmit(connect)
                         .padding(.top, 4)
-                    HStack {
-                        if tried && model.connection == .invalidToken {
-                            Label("A LG recusou este token. Confira e tente de novo.", systemImage: "xmark.octagon.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.red)
-                        }
+                    HStack(spacing: 10) {
                         Spacer()
                         if connecting { ProgressView().controlSize(.small) }
                         Button("Conectar", action: connect)
                             .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
                             .keyboardShortcut(.defaultAction)
                             .disabled(!canConnect)
                     }
+                    .padding(.top, 2)
+                    if let errorText {
+                        Label(errorText, systemImage: "xmark.octagon.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                    }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             .frame(width: 440)
             .padding(.top, 22)
             Spacer(minLength: 0)

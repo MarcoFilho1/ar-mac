@@ -42,6 +42,7 @@ public final class AppModel {
     @ObservationIgnored private var energyService: EnergyService?
     @ObservationIgnored private var lastRead: Date?
     @ObservationIgnored private var menuOpen = false
+    @ObservationIgnored private var windowOpen = false
     @ObservationIgnored private var commandsInFlight = 0
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
@@ -117,11 +118,21 @@ public final class AppModel {
         await start()
     }
 
-    /// Menu ou janela abertos: consulta a cada 5 s; fechados: a cada 30 s.
+    /// Menu ou janela abertos: consulta a cada 5 s; os dois fechados: a cada 30 s.
     public func menuVisibility(_ open: Bool) {
-        guard open != menuOpen else { return }
+        let before = pollInterval
         menuOpen = open
-        if pollTask != nil { startPolling() }
+        restartPollingIfNeeded(was: before)
+    }
+
+    public func windowVisibility(_ open: Bool) {
+        let before = pollInterval
+        windowOpen = open
+        restartPollingIfNeeded(was: before)
+    }
+
+    private func restartPollingIfNeeded(was before: Duration) {
+        if pollInterval != before, pollTask != nil { startPolling() }
     }
 
     // MARK: - Comandos
@@ -416,7 +427,7 @@ public final class AppModel {
 
     // MARK: - Laços
 
-    private var pollInterval: Duration { menuOpen ? Self.openPollInterval : Self.closedPollInterval }
+    private var pollInterval: Duration { menuOpen || windowOpen ? Self.openPollInterval : Self.closedPollInterval }
 
     private func startPolling() {
         pollTask?.cancel()

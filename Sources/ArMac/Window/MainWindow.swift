@@ -33,7 +33,7 @@ extension WindowSection {
 
 /// Janela completa (spec §6.2): uma instância só, 860×600, abre na seção pedida.
 @MainActor
-final class MainWindowController {
+final class MainWindowController: NSObject, NSWindowDelegate {
     static let size = NSSize(width: 860, height: 600)
 
     private let model: AppModel
@@ -42,10 +42,16 @@ final class MainWindowController {
 
     init(model: AppModel) { self.model = model }
 
+    /// Janela aberta: consulta a cada 5 s, como com o menu aberto.
+    func windowWillClose(_ notification: Notification) {
+        model.windowVisibility(false)
+    }
+
     func show(_ section: WindowSection) {
         navigation.section = section
         let window = self.window ?? makeWindow()
         self.window = window
+        model.windowVisibility(true)
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
@@ -61,6 +67,7 @@ final class MainWindowController {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.minSize = Self.size
         window.setContentSize(Self.size)
         window.setFrameAutosaveName("JanelaPrincipal")

@@ -7,6 +7,7 @@ struct PresetEditor: View {
     let onSave: (Preset) -> Void
     let onDelete: () -> Void
     @State private var draft: PresetDraft
+    @State private var confirmDelete = false
     @Environment(\.dismiss) private var dismiss
 
     init(preset: Preset, isNew: Bool, onSave: @escaping (Preset) -> Void, onDelete: @escaping () -> Void) {
@@ -20,6 +21,11 @@ struct PresetEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            Text(isNew ? "Novo preset" : "Editar preset")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
             Form {
                 Section {
                     TextField("Nome", text: $draft.name, prompt: Text("Ex.: Leitura"))
@@ -40,10 +46,17 @@ struct PresetEditor: View {
             Divider()
             HStack {
                 if !isNew {
-                    Button("Apagar preset", role: .destructive) {
-                        onDelete()
-                        dismiss()
-                    }
+                    Button("Apagar preset", role: .destructive) { confirmDelete = true }
+                        .foregroundStyle(.red)
+                        .confirmationDialog("Apagar o preset \"\(draft.name)\"?", isPresented: $confirmDelete) {
+                            Button("Apagar", role: .destructive) {
+                                onDelete()
+                                dismiss()
+                            }
+                            Button("Cancelar", role: .cancel) {}
+                        } message: {
+                            Text("Ele sai da janela e do menu da barra.")
+                        }
                 }
                 Spacer()
                 Button("Cancelar") { dismiss() }
@@ -52,12 +65,13 @@ struct PresetEditor: View {
                     onSave(draft.preset)
                     dismiss()
                 }
+                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canSave)
             }
             .padding(16)
         }
-        .frame(width: 440, height: draft.quickCoolTarget != nil ? 340 : 560)
+        .frame(width: 440, height: draft.quickCoolTarget != nil ? 380 : 600)
     }
 
     /// Os símbolos oferecidos, com o atual na lista mesmo se for de fora.
@@ -72,21 +86,9 @@ struct PresetEditor: View {
                 Text("Não muda").tag(ACMode?.none)
                 ForEach(ACMode.allCases, id: \.self) { Text(MenuText.modeTitle($0)).tag(Optional($0)) }
             }
-            LabeledContent("Temperatura") {
-                HStack(spacing: 8) {
-                    if let target = draft.target {
-                        Text(MenuText.temperature(target)).monospacedDigit()
-                        Stepper("Temperatura", value: Binding(get: { target }, set: { draft.target = $0 }),
-                                in: 16...30, step: 0.5)
-                            .labelsHidden()
-                    }
-                    Toggle("Muda a temperatura", isOn: Binding(
-                        get: { draft.target != nil },
-                        set: { draft.target = $0 ? 24 : nil }))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                }
+            Picker("Temperatura", selection: $draft.target) {
+                Text("Não muda").tag(Double?.none)
+                ForEach(temperatures, id: \.self) { Text(MenuText.temperature($0)).tag(Optional($0)) }
             }
             Picker("Ventilação", selection: $draft.fan) {
                 Text("Não muda").tag(FanSetting?.none)
@@ -132,6 +134,9 @@ struct PresetEditor: View {
                 .font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
+
+    /// 16° a 30°, passo 0,5.
+    private var temperatures: [Double] { stride(from: 16.0, through: 30.0, by: 0.5).map { $0 } }
 
     private var fanChoices: [FanSetting] { (1...5).map(FanSetting.level) + [.auto] }
 }

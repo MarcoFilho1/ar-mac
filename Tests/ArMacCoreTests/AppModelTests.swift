@@ -436,3 +436,22 @@ private struct Harness {
     #expect(h.model.deviceAlias == "Ar do quarto")
     #expect(h.model.deviceModel == "RAC_TEST")
 }
+
+@MainActor @Test func windowKeepsFastPollingAfterMenuCloses() async {
+    let h = Harness()
+    await h.model.start()
+    #expect(h.fake.stateCalls == 1)
+    h.model.windowVisibility(true)
+    h.model.menuVisibility(true)
+    h.model.menuVisibility(false)
+    await h.advance(.seconds(5))
+    await h.waitUntil { h.fake.stateCalls == 2 }
+    #expect(h.fake.stateCalls == 2)
+
+    h.model.windowVisibility(false)
+    await h.advance(.seconds(5))
+    #expect(h.fake.stateCalls == 2)
+    await h.advance(.seconds(25))
+    await h.waitUntil { h.fake.stateCalls == 3 }
+    #expect(h.fake.stateCalls == 3)
+}
