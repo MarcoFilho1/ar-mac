@@ -1,0 +1,58 @@
+{
+  "result" : {
+    "dataList" : [
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202601"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202602"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202603"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202604"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202605"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202606"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202607"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202608"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202609"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202610"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "202611"
+      },
+      {
+        "energyUsage" : 1869,
+        "usedDate" : "202612"
+      }
+    ],
+    "property" : [
+      "energyUsage"
+    ]
+  },
+  "resultCode" : "0000"
+}

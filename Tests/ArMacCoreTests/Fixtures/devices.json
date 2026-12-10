@@ -1,0 +1,11 @@
+[
+  {
+    "deviceId" : "DEVICE-1",
+    "deviceInfo" : {
+      "alias" : "Ar-condicionado",
+      "deviceType" : "DEVICE_AIR_CONDITIONER",
+      "modelName" : "RAC_0B0001_WW",
+      "reportable" : true
+    }
+  }
+]

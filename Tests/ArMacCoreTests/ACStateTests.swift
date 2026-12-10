@@ -12,14 +12,14 @@ func loadFixture(_ name: String) throws -> JSONValue {
     #expect(s.power == false)
     #expect(s.mode == .cool)
     #expect(s.target == 26)
-    #expect(s.room == 30)
+    #expect(s.room == 28.5)
     #expect(s.swing == false)
     #expect(s.light == true)
     #expect(s.stopAt == nil)
     #expect(s.startAt == nil)
     #expect(s.sleepSet == false)
     #expect(s.hasError == false)
-    #expect(s.fan == .natural)
+    #expect(s.fan == .level(5))
 }
 
 @Test func profileLoads() throws {

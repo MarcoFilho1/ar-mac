@@ -1,0 +1,134 @@
+{
+  "result" : {
+    "dataList" : [
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261110"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261111"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261112"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261113"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261114"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261115"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261116"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261117"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261118"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261119"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261120"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261121"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261122"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261123"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261124"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261125"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261126"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261127"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261128"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261129"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261130"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261201"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261202"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261203"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261204"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261205"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261206"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261207"
+      },
+      {
+        "energyUsage" : 0,
+        "usedDate" : "20261208"
+      },
+      {
+        "energyUsage" : 806,
+        "usedDate" : "20261209"
+      },
+      {
+        "energyUsage" : 1063,
+        "usedDate" : "20261210"
+      }
+    ],
+    "property" : [
+      "energyUsage"
+    ]
+  },
+  "resultCode" : "0000"
+}
