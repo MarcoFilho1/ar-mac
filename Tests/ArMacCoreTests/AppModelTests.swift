@@ -379,3 +379,60 @@ private struct Harness {
     #expect(state.fan == .auto)
     #expect(state.stopAt == HourMinute(hour: 1, minute: 30))
 }
+
+@MainActor @Test func presetsSaveUpdateDeleteAndPersist() throws {
+    let suite = "armac-test-\(UUID().uuidString)"
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(suite).appendingPathComponent("p.json")
+    let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                         tokenStore: TokenStore(backend: MemoryKeychain()),
+                         settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite)!),
+                         presetStore: PresetStore(fileURL: url),
+                         calendar: fortaleza)
+    let count = Preset.defaults.count
+    var novo = Preset(id: UUID(), name: "Leitura", symbol: "book", changes: [.target(24.5), .fan(.auto)])
+    model.savePreset(novo)
+    #expect(model.presets.count == count + 1)
+    #expect(model.presets.last == novo)
+
+    novo.name = "Leitura à noite"
+    model.savePreset(novo)
+    #expect(model.presets.count == count + 1)
+    #expect(model.presets.last?.name == "Leitura à noite")
+
+    model.deletePreset(id: Preset.defaults[0].id)
+    #expect(model.presets.count == count)
+    #expect(model.presets.first?.id == Preset.defaults[1].id)
+
+    let reloaded = PresetStore(fileURL: url).load()
+    #expect(reloaded == model.presets)
+}
+
+@MainActor @Test func appSettingsTogglesPersist() {
+    let suite = "armac-test-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                         tokenStore: TokenStore(backend: MemoryKeychain()),
+                         settingsStore: SettingsStore(defaults: defaults),
+                         presetStore: PresetStore(fileURL: FileManager.default.temporaryDirectory
+                            .appendingPathComponent(suite).appendingPathComponent("p.json")),
+                         calendar: fortaleza)
+    model.setShowTempInMenuBar(false)
+    model.setLaunchAtLogin(true)
+    #expect(model.settings.showTempInMenuBar == false)
+    #expect(model.settings.launchAtLogin == true)
+    let saved = SettingsStore(defaults: defaults).load()
+    #expect(saved.showTempInMenuBar == false)
+    #expect(saved.launchAtLogin == true)
+}
+
+@MainActor @Test func deviceModelComesFromDeviceList() async {
+    let h = Harness()
+    h.fake.deviceList = .array([.object([
+        "deviceId": .string("DEVICE-1"),
+        "deviceInfo": .object(["deviceType": .string("DEVICE_AIR_CONDITIONER"),
+                               "alias": .string("Ar do quarto"), "modelName": .string("RAC_TEST")]),
+    ])])
+    await h.model.start()
+    #expect(h.model.deviceAlias == "Ar do quarto")
+    #expect(h.model.deviceModel == "RAC_TEST")
+}

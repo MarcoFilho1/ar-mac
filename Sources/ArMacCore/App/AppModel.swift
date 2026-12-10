@@ -26,6 +26,7 @@ public final class AppModel {
     public private(set) var connection: Connection = .connecting
     public private(set) var banner: String?
     public private(set) var deviceAlias = ""
+    public private(set) var deviceModel = ""
     public private(set) var quickCool: QuickCool?
 
     @ObservationIgnored private let injectedAPI: ThinQAPI?
@@ -34,6 +35,7 @@ public final class AppModel {
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let tokenStore: TokenStore
     @ObservationIgnored private let settingsStore: SettingsStore
+    @ObservationIgnored private let presetStore: PresetStore
 
     @ObservationIgnored private var api: ThinQAPI?
     @ObservationIgnored private var controller: ACController?
@@ -65,6 +67,7 @@ public final class AppModel {
         self.calendar = calendar
         self.tokenStore = tokenStore
         self.settingsStore = settingsStore
+        self.presetStore = presetStore
         settings = settingsStore.load()
         presets = presetStore.load()
     }
@@ -184,6 +187,38 @@ public final class AppModel {
         settingsStore.save(settings)
     }
 
+    public func setShowTempInMenuBar(_ on: Bool) {
+        settings.showTempInMenuBar = on
+        settingsStore.save(settings)
+    }
+
+    /// Só guarda a escolha; o registro no sistema (`SMAppService`) fica com a janela.
+    public func setLaunchAtLogin(_ on: Bool) {
+        settings.launchAtLogin = on
+        settingsStore.save(settings)
+    }
+
+    // MARK: - Presets
+
+    /// Cria (id novo, no fim da lista) ou substitui no lugar (mesmo id) e grava.
+    public func savePreset(_ preset: Preset) {
+        if let i = presets.firstIndex(where: { $0.id == preset.id }) {
+            presets[i] = preset
+        } else {
+            presets.append(preset)
+        }
+        persistPresets()
+    }
+
+    public func deletePreset(id: UUID) {
+        presets.removeAll { $0.id == id }
+        persistPresets()
+    }
+
+    private func persistPresets() {
+        do { try presetStore.save(presets) } catch { showBanner("Não deu para salvar os presets.") }
+    }
+
     /// Custo em reais com a tarifa dos ajustes, por exemplo "R$ 0,95"; `nil` sem tarifa.
     public func costText(wh: Int) -> String? {
         EnergyMath.reais(wh: wh, tariff: settings.tariff).map(EnergyMath.formatBRL)
@@ -207,6 +242,7 @@ public final class AppModel {
                 return
             }
             deviceAlias = found.alias
+            deviceModel = found.model
             controller = ACController(api: api, deviceID: found.id, sleep: { [clock] seconds in
                 try? await clock.sleep(for: .milliseconds(Int(seconds * 1000)))
             })

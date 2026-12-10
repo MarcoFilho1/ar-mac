@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var model: AppModel?
     private var statusMenu: StatusMenu?
     private var hotKey: HotKey?
+    private var window: MainWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated { setUp() }
@@ -14,18 +15,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private func setUp() {
-        let model = ProcessInfo.processInfo.environment["ARMAC_DEMO"] == "1" ? AppModel.demo() : Self.makeModel()
+        let env = ProcessInfo.processInfo.environment
+        let demo = env["ARMAC_DEMO"] == "1"
+        let model = demo ? AppModel.demo() : Self.makeModel()
         self.model = model
-        let menu = StatusMenu(model: model, openWindow: { [weak self] section in
-            // A janela chega na Task 11; por enquanto só registra o pedido.
-            self?.log.info("abrir janela: \(section.rawValue, privacy: .public)")
+        #if DEBUG
+        if demo, let folder = env["ARMAC_SNAPSHOT"] {
+            WindowSnapshots.run(model: model, folder: URL(fileURLWithPath: folder))
+            return
+        }
+        #endif
+        let window = MainWindowController(model: model)
+        self.window = window
+        let menu = StatusMenu(model: model, openWindow: { [weak window] section in
+            window?.show(section)
         })
         statusMenu = menu
         hotKey = HotKey { [weak menu] in
             MainActor.assumeIsolated { menu?.open() }
         }
         if hotKey == nil { log.error("atalho ⌥⌘A já usado por outro app") }
-        Task { await model.start() }
+        Task {
+            await model.start()
+            // Primeira abertura sem token (ou token recusado): a janela pede o token.
+            if model.connection == .invalidToken { window.show(.settings) }
+        }
     }
 
     @MainActor
