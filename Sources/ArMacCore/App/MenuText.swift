@@ -43,6 +43,8 @@ public enum MenuText {
             return "Sem conexão"
         case .invalidToken:
             return "Token inválido"
+        case .noToken:
+            return "Sem token"
         case .noDevice:
             return "Nenhum ar-condicionado na conta"
         }

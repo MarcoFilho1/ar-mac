@@ -31,6 +31,8 @@ struct EnergyView: View {
                     .padding(.top, 60)
             }
         }
+        // Spec §8: atualiza ao abrir a seção (no máximo uma vez por minuto).
+        .task { await model.refreshEnergy() }
     }
 
     // MARK: - Cartões

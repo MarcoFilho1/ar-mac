@@ -14,7 +14,9 @@ struct SettingsView: View {
     @State private var launchError: String?
 
     private var tariffValid: Bool { AppSettings.parseTariff(tariffText) != nil }
-    private var showTariffError: Bool { tariffEdited && !tariffValid }
+    /// Campo vazio é permitido: apaga a tarifa.
+    private var tariffEmpty: Bool { tariffText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var showTariffError: Bool { tariffEdited && !tariffValid && !tariffEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -50,6 +52,11 @@ struct SettingsView: View {
                     }
                 }
             }
+            if let tokenStatus {
+                Text(tokenStatus.text)
+                    .font(.system(size: 11))
+                    .foregroundStyle(tokenStatus.isError ? Color.red : Color.secondary)
+            }
             if changingToken {
                 LabeledContent("Novo token") {
                     HStack(spacing: 8) {
@@ -77,7 +84,17 @@ struct SettingsView: View {
         }
     }
 
-    /// "Ar do quarto (RAC_0B0001_WW)".
+    /// Resultado da última troca de token: "Conferindo…" ou o erro (o token antigo continua).
+    private var tokenStatus: (text: String, isError: Bool)? {
+        switch model.tokenAttempt {
+        case .idle: return nil
+        case .checking: return ("Conferindo o token com a LG…", false)
+        case .rejected: return ((model.tokenAttempt.message ?? "") + " O token anterior continua guardado.", true)
+        case .keychainFailed: return (model.tokenAttempt.message ?? "", true)
+        }
+    }
+
+    /// "Sala de teste (RAC_0B0001_WW)".
     private var deviceText: String {
         let alias = model.deviceAlias.isEmpty ? "—" : model.deviceAlias
         return model.deviceModel.isEmpty ? alias : "\(alias) (\(model.deviceModel))"
@@ -94,7 +111,7 @@ struct SettingsView: View {
                         // Só a digitação grava; preencher o campo ao abrir não.
                         tariffText = text
                         tariffEdited = true
-                        if tariffValid { model.setTariff(text: text) }
+                        if tariffValid || tariffEmpty { model.setTariff(text: text) }
                     }), prompt: Text("0,95"))
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()

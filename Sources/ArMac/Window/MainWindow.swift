@@ -93,6 +93,10 @@ struct MainWindowView: View {
                 } detail: {
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            if let banner = model.banner { BannerStrip(text: banner) }
+                        }
+                        .animation(.easeOut(duration: 0.2), value: model.banner)
                 }
             }
         }
@@ -106,6 +110,32 @@ struct MainWindowView: View {
         case .presets: PresetsView(model: model)
         case .settings: SettingsView(model: model)
         }
+    }
+}
+
+/// Faixa no alto da seção com o aviso do momento (erro de comando, tarifa inválida…).
+/// Some junto com o aviso, depois de 3 s.
+private struct BannerStrip: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text(text)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(.orange.opacity(0.35), lineWidth: 0.5))
+        .padding(.horizontal, 28)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .transition(.move(edge: .top).combined(with: .opacity))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -203,7 +233,7 @@ private struct ConnectionFooter: View {
         switch connection {
         case .ok: return .green
         case .connecting: return .yellow
-        case .offline, .noDevice, .invalidToken: return .red
+        case .offline, .noDevice, .invalidToken, .noToken: return .red
         }
     }
 }

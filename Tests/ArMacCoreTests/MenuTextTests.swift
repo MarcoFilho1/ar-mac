@@ -61,6 +61,7 @@ private func state(power: Bool = true, target: Double? = 23,
             == "Sem conexão · última leitura às 13:05")
     #expect(MenuText.connection(.offline(lastRead: nil), now: now, calendar: cal) == "Sem conexão")
     #expect(MenuText.connection(.invalidToken, now: now, calendar: cal) == "Token inválido")
+    #expect(MenuText.connection(.noToken, now: now, calendar: cal) == "Sem token")
     #expect(MenuText.connection(.noDevice, now: now, calendar: cal) == "Nenhum ar-condicionado na conta")
 }
 

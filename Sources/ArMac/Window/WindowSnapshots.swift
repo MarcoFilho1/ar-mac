@@ -22,11 +22,20 @@ enum WindowSnapshots {
                                                        onSave: { _ in }, onDelete: {})
                     .frame(width: MainWindowController.size.width, height: MainWindowController.size.height)))]
             let rejected = await rejectedModel()
+            let swapRejected = await rejectedSwapModel()
+            let bannerNav = WindowNavigation()
+            bannerNav.section = .energy
+            let swapNav = WindowNavigation()
+            swapNav.section = .settings
             let allPages = pages + [("onboarding-recusado", AnyView(TokenOnboardingView(model: rejected)
-                .frame(width: MainWindowController.size.width, height: MainWindowController.size.height)))]
+                .frame(width: MainWindowController.size.width, height: MainWindowController.size.height))),
+                ("aviso", AnyView(MainWindowView(model: model, navigation: bannerNav))),
+                ("ajustes-token-recusado", AnyView(MainWindowView(model: swapRejected, navigation: swapNav)))]
             for (name, view) in allPages {
                 for (suffix, appearance) in [("claro", NSAppearance.Name.aqua), ("escuro", .darkAqua)] {
                     let url = folder.appendingPathComponent("\(name)-\(suffix).png")
+                    // O aviso some em 3 s: dispara de novo antes de cada captura.
+                    if name == "aviso" { model.setTariff(text: "abc") }
                     await render(view, appearance: appearance, to: url)
                     print(url.path)
                 }
@@ -44,6 +53,22 @@ enum WindowSnapshots {
                              settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite) ?? .standard),
                              presetStore: PresetStore(fileURL: dir.appendingPathComponent("presets.json")))
         await model.saveToken("token-de-exemplo")
+        return model
+    }
+
+    /// Modelo conectado (demo) em que a troca de token foi recusada: Ajustes mostra o erro.
+    private static func rejectedSwapModel() async -> AppModel {
+        let suite = "dev.marcofilho.armac.snapshot-swap"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ar-mac-snapshot-swap")
+        let keychain = ScratchKeychain()
+        try? keychain.write(service: "dev.marcofilho.armac.token", value: "token-bom")
+        let model = AppModel(api: nil, clock: ContinuousClock(), now: Date.init,
+                             tokenStore: TokenStore(backend: keychain),
+                             settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite) ?? .standard),
+                             presetStore: PresetStore(fileURL: dir.appendingPathComponent("presets.json")),
+                             makeClient: { token, _ in token == "token-bom" ? DemoThinQ() as ThinQAPI : RejectingThinQ() })
+        await model.start()
+        await model.saveToken("token-colado-errado")
         return model
     }
 

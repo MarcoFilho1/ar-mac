@@ -237,7 +237,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func render() {
         let state = model.state
         let connection = model.connection
-        let invalid = connection == .invalidToken
+        let invalid = connection.needsToken
 
         if let button = statusItem.button {
             let title = invalid ? nil : MenuText.statusItemTitle(state: state, showTemp: model.settings.showTempInMenuBar)
@@ -249,6 +249,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                            statusSeparator, statusLineItem]
         for item in normalItems { item.isHidden = invalid }
         tokenItem.isHidden = !invalid
+        tokenItem.title = connection == .noToken ? "Sem token — abrir Ajustes…" : "Token inválido — abrir Ajustes…"
         tokenSeparator.isHidden = !invalid
         let banner = model.banner
         bannerItem.isHidden = invalid || banner == nil
@@ -296,7 +297,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         switch c {
         case .ok: return .systemGreen
         case .connecting: return .systemYellow
-        case .offline, .noDevice, .invalidToken: return .systemRed
+        case .offline, .noDevice, .invalidToken, .noToken: return .systemRed
         }
     }
 
