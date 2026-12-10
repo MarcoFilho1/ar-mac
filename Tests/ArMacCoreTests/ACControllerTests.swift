@@ -36,11 +36,33 @@ private func makeController(_ fake: FakeThinQ, _ recorder: SleepRecorder = Sleep
 
     @Test func givesUpAfterTwoRetries() async throws {
         let fake = FakeThinQ(controlResults: [transient(), transient(), transient()])
-        let controller = makeController(fake)
+        let recorder = SleepRecorder()
+        let controller = makeController(fake, recorder)
         await #expect(throws: ThinQError.api(code: "2208", message: "x")) {
             try await controller.apply([.power(true)])
         }
         #expect(fake.controls.count == 3)
+        #expect(recorder.values == [1.5, 3.0])
+    }
+
+    @Test func transientExhaustedOnBatchDoesNotSplit() async throws {
+        let fake = FakeThinQ(controlResults: [transient(), transient(), transient()])
+        let controller = makeController(fake)
+        await #expect(throws: ThinQError.api(code: "2208", message: "x")) {
+            try await controller.apply([.power(true), .mode(.cool), .target(23)])
+        }
+        #expect(fake.controls.count == 3)
+    }
+
+    @Test func modeChangedByApplyIsUsedByNextApply() async throws {
+        let fake = FakeThinQ()
+        fake.stateValue = try fixture("state") // modo COOL
+        let controller = makeController(fake)
+        _ = try await controller.refresh()
+        try await controller.apply([.mode(.dry)])
+        try await controller.apply([.target(24)])
+        #expect(fake.controls[1] == merge(controlPayloads(for: [.target(24)], currentMode: .dry)))
+        #expect(fake.controls[1]["temperature"]?["targetTemperature"] == .number(24))
     }
 
     @Test func splitsWhenCombinedRefused() async throws {
@@ -50,6 +72,7 @@ private func makeController(_ fake: FakeThinQ, _ recorder: SleepRecorder = Sleep
         try await controller.apply(changes)
         let parts = controlPayloads(for: changes, currentMode: nil)
         #expect(fake.controls.count == 4)
+        #expect(fake.controls[0] == merge(parts))
         #expect(Array(fake.controls.dropFirst()) == parts)
     }
 

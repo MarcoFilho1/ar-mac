@@ -67,6 +67,9 @@ public actor ACController {
         while true {
             do {
                 try await api.control(deviceID, payload)
+                if let raw = payload["airConJobMode"]?["currentJobMode"]?.string, let mode = ACMode(rawValue: raw) {
+                    lastMode = mode
+                }
                 return
             } catch let error as ThinQError where error.isTransient && attempt < Self.retryDelays.count {
                 await sleep(Self.retryDelays[attempt])
