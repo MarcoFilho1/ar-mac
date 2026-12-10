@@ -27,8 +27,7 @@ struct MenuHeaderView: View {
                     .lineLimit(1)
                 Spacer()
                 Toggle("Ligado", isOn: Binding(get: { isOn }, set: { model.setPower($0) }))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                    .toggleStyle(PowerSwitchStyle())
                     .labelsHidden()
                     .disabled(state == nil)
             }
@@ -139,5 +138,27 @@ private struct BlockTile: View {
             .onHover { hover = $0 }
         }
         .frame(height: 50)
+    }
+}
+
+/// Chave liga/desliga que fica azul mesmo com o menu fora de foco (o `.switch` do sistema fica cinza).
+private struct PowerSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            Capsule()
+                .fill(configuration.isOn ? Color(nsColor: .controlAccentColor) : Color.primary.opacity(0.2))
+                .frame(width: 36, height: 21)
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle()
+                        .fill(Color.white)
+                        .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
+                        .padding(2)
+                }
+                .animation(.easeOut(duration: 0.15), value: configuration.isOn)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(configuration.isOn ? "Ligado" : "Desligado")
+        .accessibilityAddTraits(.isToggle)
     }
 }

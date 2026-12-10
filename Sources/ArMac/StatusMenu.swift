@@ -126,8 +126,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             (minutes, configured(NSMenuItem(), "", #selector(pickQuickTimer(_:)), tag: minutes))
         }
         let timerNote = noteItem("O próprio ar guarda o horário. Funciona com o Mac desligado.")
-        timerItem.submenu = submenu(quickTimerItems.map(\.item) + [
+        timerItem.submenu = submenu([.sectionHeader(title: "Desligar daqui a")] + quickTimerItems.map(\.item) + [
             .separator(),
+            .sectionHeader(title: "Por horário"),
             configured(stopAtItem, "", #selector(openTimers)),
             configured(startAtItem, "", #selector(openTimers)),
             .separator(),
@@ -269,7 +270,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let now = Date()
         for (minutes, item) in quickTimerItems {
             let at = TimerPlanner.stopTime(afterMinutes: minutes, now: now, calendar: .current)
-            item.attributedTitle = row("Desligar em " + TimerPlanner.optionTitle(minutes), at.label, tab: Self.subTab)
+            item.attributedTitle = row(TimerPlanner.optionTitle(minutes), "às " + at.label, tab: Self.subTab)
         }
         stopAtItem.attributedTitle = row("Desligar às…", state?.stopAt?.label, tab: Self.subTab)
         startAtItem.attributedTitle = row("Ligar às…", state?.startAt?.label, tab: Self.subTab)
@@ -373,9 +374,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 options.addItem(item)
             }
         }
-        // Ao lado (à esquerda) do bloco, alinhado ao topo dele.
+        // À esquerda do painel inteiro (os dois blocos), alinhado ao topo do bloco.
         let y = view.isFlipped ? rect.minY : view.bounds.height - rect.minY
-        options.popUp(positioning: nil, at: NSPoint(x: rect.minX - options.size.width - 8, y: y), in: view)
+        options.popUp(positioning: nil, at: NSPoint(x: -options.size.width - 8, y: y), in: view)
     }
 
     // MARK: - Ações
