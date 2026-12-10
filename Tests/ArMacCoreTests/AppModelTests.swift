@@ -1,0 +1,381 @@
+import Foundation
+import Testing
+@testable import ArMacCore
+
+// MARK: - Apoio
+
+/// Relógio de teste: o tempo só anda com `advance(by:)`.
+final class TestClock: Clock, @unchecked Sendable {
+    struct Instant: InstantProtocol {
+        var offset: Duration
+        func advanced(by d: Duration) -> Instant { Instant(offset: offset + d) }
+        func duration(to other: Instant) -> Duration { other.offset - offset }
+        static func < (a: Instant, b: Instant) -> Bool { a.offset < b.offset }
+    }
+
+    private struct Sleeper {
+        let id: UUID
+        let deadline: Instant
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let lock = NSLock()
+    private var _now = Instant(offset: .zero)
+    private var sleepers: [Sleeper] = []
+
+    var now: Instant { lock.withLock { _now } }
+    /// Quantas tarefas estão dormindo neste relógio agora.
+    var sleeperCount: Int { lock.withLock { sleepers.count } }
+    var minimumResolution: Duration { .zero }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                let resumeNow: Bool = lock.withLock {
+                    if Task.isCancelled || deadline <= _now { return true }
+                    sleepers.append(Sleeper(id: id, deadline: deadline, continuation: c))
+                    return false
+                }
+                if resumeNow {
+                    if Task.isCancelled { c.resume(throwing: CancellationError()) } else { c.resume() }
+                }
+            }
+        } onCancel: {
+            let s: Sleeper? = lock.withLock {
+                guard let i = sleepers.firstIndex(where: { $0.id == id }) else { return nil }
+                return sleepers.remove(at: i)
+            }
+            s?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func advance(by d: Duration) {
+        let due: [Sleeper] = lock.withLock {
+            _now = _now.advanced(by: d)
+            let ready = sleepers.filter { $0.deadline <= _now }
+            sleepers.removeAll { $0.deadline <= _now }
+            return ready
+        }
+        for s in due { s.continuation.resume() }
+    }
+}
+
+final class DateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Date
+    init(_ value: Date) { _value = value }
+    var value: Date {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
+    }
+}
+
+private let fortaleza: Calendar = {
+    var c = Calendar(identifier: .gregorian)
+    c.timeZone = TimeZone(identifier: "America/Fortaleza")!
+    return c
+}()
+
+private func date(_ hour: Int, _ minute: Int) -> Date {
+    fortaleza.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: hour, minute: minute))!
+}
+
+private func acState(power: Bool = true, mode: String = "COOL", target: Double = 26, room: Double = 28.5,
+                     windStep: Int = 5, light: Bool = true) -> JSONValue {
+    .object([
+        "operation": .object(["airConOperationMode": .string(power ? "POWER_ON" : "POWER_OFF")]),
+        "airConJobMode": .object(["currentJobMode": .string(mode)]),
+        "temperature": .object(["targetTemperature": .number(target), "currentTemperature": .number(room)]),
+        "airFlow": .object(["windStep": .number(Double(windStep))]),
+        "windDirection": .object(["rotateUpDown": .bool(false)]),
+        "display": .object(["light": .string(light ? "ON" : "OFF")]),
+        "timer": .object(["absoluteStartTimer": .string("UNSET"), "absoluteStopTimer": .string("UNSET")]),
+    ])
+}
+
+@MainActor
+private struct Harness {
+    let fake: FakeThinQ
+    let clock = TestClock()
+    let now: DateBox
+    let model: AppModel
+
+    init(fake: FakeThinQ = FakeThinQ(), state: JSONValue = acState(), at time: Date = date(14, 0)) {
+        fake.deviceList = .array([.object([
+            "deviceId": .string("DEVICE-1"),
+            "deviceInfo": .object(["deviceType": .string("DEVICE_AIR_CONDITIONER"),
+                                   "alias": .string("Ar-condicionado")]),
+        ])])
+        fake.stateValue = state
+        self.fake = fake
+        let box = DateBox(time)
+        now = box
+        let suite = "armac-test-\(UUID().uuidString)"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        model = AppModel(api: fake, clock: clock, now: { box.value },
+                         tokenStore: TokenStore(backend: MemoryKeychain()),
+                         settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite)!),
+                         presetStore: PresetStore(fileURL: dir.appendingPathComponent("presets.json")),
+                         calendar: fortaleza)
+    }
+
+    /// Deixa as tarefas do modelo andarem (poucos ms reais).
+    func settle() async {
+        for _ in 0..<5 { try? await Task.sleep(for: .milliseconds(2)) }
+    }
+
+    /// Avança o relógio só depois de `sleepers` tarefas estarem dormindo nele
+    /// (padrão 2: consulta do estado + energia). Assim nenhum prazo é calculado depois do avanço.
+    func advance(_ d: Duration, sleepers: Int = 2) async {
+        await waitUntil { clock.sleeperCount >= sleepers }
+        #expect(clock.sleeperCount >= sleepers, "relógio avançado antes de as tarefas dormirem")
+        clock.advance(by: d)
+        await settle()
+    }
+
+    func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(2)) }
+    }
+}
+
+// MARK: - Testes
+
+@MainActor @Test func stepperCoalesces() async {
+    let h = Harness()
+    await h.model.start()
+    for i in 0..<5 {
+        if i > 0 { await h.advance(.milliseconds(250), sleepers: 3) }
+        h.model.stepTarget(by: -0.5)
+    }
+    #expect(h.model.state?.target == 23.5)
+    await h.advance(.milliseconds(500), sleepers: 3)
+    #expect(h.fake.controls.isEmpty)
+    await h.advance(.milliseconds(100), sleepers: 3)
+    await h.waitUntil { !h.fake.controls.isEmpty }
+    #expect(h.fake.controls == [["temperature": ["targetTemperature": .number(23.5)]]])
+}
+
+@MainActor @Test func invalidTokenStopsPolling() async {
+    let fake = FakeThinQ()
+    fake.stateError = .api(code: "1218", message: "INVALID_TOKEN_AGAIN")
+    let h = Harness(fake: fake)
+    await h.model.start()
+    #expect(h.model.connection == .invalidToken)
+    let calls = fake.stateCalls
+    for _ in 0..<60 { await h.advance(.seconds(5), sleepers: 0) }
+    #expect(fake.stateCalls == calls)
+}
+
+@MainActor @Test func offlineKeepsLastRead() async {
+    let fake = FakeThinQ(controlResults: [.failure(.offline)])
+    let h = Harness(fake: fake)
+    await h.model.start()
+    #expect(h.model.connection == .ok(lastRead: date(14, 0)))
+
+    fake.stateError = .offline
+    h.now.value = date(14, 1)
+    await h.advance(.seconds(30))
+    await h.waitUntil { h.model.connection != .ok(lastRead: date(14, 0)) }
+    #expect(h.model.connection == .offline(lastRead: date(14, 0)))
+
+    await h.model.setPower(false).value
+    #expect(h.model.banner == "Sem conexão. Nada mudou no ar.")
+    #expect(h.model.state?.power == true)
+}
+
+@MainActor @Test func pollingIntervals() async {
+    let h = Harness()
+    await h.model.start()
+    #expect(h.fake.stateCalls == 1)
+    await h.advance(.seconds(29))
+    #expect(h.fake.stateCalls == 1)
+    await h.advance(.seconds(1))
+    await h.waitUntil { h.fake.stateCalls == 2 }
+    #expect(h.fake.stateCalls == 2)
+
+    h.model.menuVisibility(true)
+    await h.advance(.seconds(5))
+    await h.waitUntil { h.fake.stateCalls == 3 }
+    #expect(h.fake.stateCalls == 3)
+    await h.advance(.seconds(5))
+    await h.waitUntil { h.fake.stateCalls == 4 }
+    #expect(h.fake.stateCalls == 4)
+}
+
+@MainActor @Test func stopInSendsAbsoluteTime() async {
+    let h = Harness(at: date(22, 30))
+    await h.model.start()
+    await h.model.stopIn(minutes: 180).value
+    #expect(h.fake.controls == [["timer": ["absoluteHourToStop": .number(1), "absoluteMinuteToStop": .number(30)]]])
+}
+
+@MainActor @Test func presetSendsOnePerResource() async {
+    let h = Harness(at: date(22, 30))
+    await h.model.start()
+    await h.model.apply(Preset.defaults[0]).value
+    #expect(h.fake.controls == [
+        ["temperature": ["targetTemperature": .number(25)]],
+        ["airFlow": ["windStep": .number(1)]],
+        ["display": ["light": .string("OFF")]],
+        ["timer": ["absoluteHourToStop": .number(6), "absoluteMinuteToStop": .number(30)]],
+    ])
+}
+
+@MainActor @Test func presetWhileOffPowersFirst() async {
+    let h = Harness(state: acState(power: false), at: date(22, 30))
+    await h.model.start()
+    await h.model.apply(Preset.defaults[0]).value
+    #expect(h.fake.controls.first == ["operation": ["airConOperationMode": .string("POWER_ON")]])
+}
+
+@MainActor @Test func alreadyMatchingChangesAreSkipped() async {
+    let h = Harness()
+    await h.model.start()
+    await h.model.setPower(true).value
+    await h.model.setMode(.cool).value
+    await h.model.setFan(.level(5)).value
+    await h.model.setLight(true).value
+    #expect(h.fake.controls.isEmpty)
+}
+
+@MainActor @Test func quickCoolLoop() async {
+    let h = Harness(state: acState(room: 30, windStep: 3))
+    await h.model.start()
+    await h.model.apply(Preset.defaults[3]).value
+    #expect(h.fake.controls == [
+        ["temperature": ["targetTemperature": .number(16)]],
+        ["airFlow": ["windStep": .number(5)]],
+    ])
+    #expect(h.model.quickCool?.target == 23)
+
+    h.fake.stateValue = acState(target: 16, room: 23, windStep: 5)
+    for _ in 0..<12 { await h.advance(.seconds(5), sleepers: 3) }
+    await h.waitUntil { h.fake.controls.count == 4 }
+    #expect(Array(h.fake.controls.dropFirst(2)) == [
+        ["temperature": ["targetTemperature": .number(23)]],
+        ["airFlow": ["windStep": .number(3)]],
+    ])
+    #expect(h.model.quickCool == nil)
+}
+
+@MainActor @Test func manualActionCancelsQuickCool() async {
+    let h = Harness(state: acState(room: 30, windStep: 3))
+    await h.model.start()
+    await h.model.apply(Preset.defaults[3]).value
+    #expect(h.model.quickCool != nil)
+    await h.model.setSwing(true).value
+    #expect(h.model.quickCool == nil)
+    #expect(h.fake.controls.count == 3)
+}
+
+@MainActor @Test func errorBanners() async {
+    let cases: [(ThinQError, String)] = [
+        (.api(code: "2304", message: "Command not supported in POWER OFF"), "Ligue o ar primeiro."),
+        (.api(code: "1222", message: "NOT_CONNECTED_DEVICE"), "O ar está sem internet."),
+        (.api(code: "2201", message: "x"), "O ar recusou o comando."),
+    ]
+    for (error, text) in cases {
+        let h = Harness(fake: FakeThinQ(controlResults: [.failure(error)]))
+        await h.model.start()
+        await h.model.setLight(false).value
+        #expect(h.model.banner == text)
+        #expect(h.model.state?.light == true)
+    }
+}
+
+@MainActor @Test func bannerDisappearsAfter3s() async {
+    let h = Harness()
+    await h.model.start()
+    h.model.setTariff(text: "abc")
+    #expect(h.model.banner == "Tarifa inválida.")
+    await h.advance(.seconds(3), sleepers: 3)
+    await h.waitUntil { h.model.banner == nil }
+    #expect(h.model.banner == nil)
+}
+
+@MainActor @Test func tariffUpdatesSettings() async {
+    let h = Harness()
+    h.model.setTariff(text: "R$ 1,10")
+    #expect(h.model.settings.tariff == Decimal(string: "1.10"))
+    #expect(h.model.costText(wh: 1000) == "R$ 1,10")
+    h.model.setTariff(text: "")
+    #expect(h.model.settings.tariff == Decimal(string: "1.10"))
+}
+
+@MainActor @Test func commandOnInvalidTokenStopsPolling() async {
+    let fake = FakeThinQ(controlResults: [.failure(.api(code: "1103", message: "INVALID_TOKEN"))])
+    let h = Harness(fake: fake)
+    await h.model.start()
+    await h.model.setLight(false).value
+    #expect(h.model.connection == .invalidToken)
+    let calls = fake.stateCalls
+    for _ in 0..<12 { await h.advance(.seconds(5), sleepers: 0) }
+    #expect(fake.stateCalls == calls)
+}
+
+@MainActor @Test func offlineAtLaunchKeepsTrying() async {
+    let fake = FakeThinQ()
+    fake.devicesError = .offline
+    let h = Harness(fake: fake)
+    await h.model.start()
+    #expect(h.model.connection == .offline(lastRead: nil))
+    #expect(fake.stateCalls == 0)
+
+    fake.devicesError = nil
+    await h.advance(.seconds(30))
+    await h.waitUntil { h.model.state != nil }
+    #expect(fake.stateCalls == 1)
+    #expect(h.model.connection == .ok(lastRead: date(14, 0)))
+    #expect(h.model.deviceAlias == "Ar-condicionado")
+    #expect(h.model.energy != nil)
+}
+
+@MainActor @Test func invalidTokenStopsQuickCool() async {
+    let h = Harness(state: acState(room: 30, windStep: 3))
+    await h.model.start()
+    await h.model.apply(Preset.defaults[3]).value
+    #expect(h.model.quickCool != nil)
+
+    h.fake.stateError = .api(code: "1218", message: "INVALID_TOKEN_AGAIN")
+    await h.advance(.seconds(30), sleepers: 3)
+    await h.waitUntil { h.model.connection == .invalidToken }
+    #expect(h.model.connection == .invalidToken)
+    #expect(h.model.quickCool == nil)
+    let calls = h.fake.stateCalls
+    for _ in 0..<60 { await h.advance(.seconds(60), sleepers: 0) }
+    #expect(h.fake.stateCalls == calls)
+}
+
+@MainActor @Test func noTokenMeansInvalidToken() async {
+    let suite = "armac-test-\(UUID().uuidString)"
+    let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                         tokenStore: TokenStore(backend: MemoryKeychain()),
+                         settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite)!),
+                         presetStore: PresetStore(fileURL: FileManager.default.temporaryDirectory
+                            .appendingPathComponent(suite).appendingPathComponent("p.json")),
+                         calendar: fortaleza)
+    await model.start()
+    #expect(model.connection == .invalidToken)
+}
+
+@MainActor @Test func noDevice() async {
+    let h = Harness()
+    h.fake.deviceList = .array([])
+    await h.model.start()
+    #expect(h.model.connection == .noDevice)
+}
+
+@Test func demoControlChangesState() async throws {
+    let demo = DemoThinQ()
+    let found = try await ACController.findAirConditioner(api: demo)
+    #expect(found?.alias == "Ar-condicionado")
+    let id = try #require(found?.id)
+    try await demo.control(id, ["operation": ["airConOperationMode": .string("POWER_ON")]])
+    try await demo.control(id, ["airFlow": ["windStrength": .string("AUTO")]])
+    try await demo.control(id, ["timer": ["absoluteHourToStop": .number(1), "absoluteMinuteToStop": .number(30)]])
+    let state = ACState(state: try await demo.state(id))
+    #expect(state.power == true)
+    #expect(state.fan == .auto)
+    #expect(state.stopAt == HourMinute(hour: 1, minute: 30))
+}
