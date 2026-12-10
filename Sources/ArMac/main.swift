@@ -1,1 +1,1 @@
-print("armac")
+print("ar-mac")

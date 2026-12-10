@@ -27,3 +27,9 @@ import Testing
     let m = merge([["t": ["a": .number(1)]], ["t": ["a": .number(2)]]])
     #expect(m == ["t": ["a": .number(2)]])
 }
+
+@Test func intIsNilForNonIntegers() {
+    #expect(JSONValue.number(23).int == 23)
+    #expect(JSONValue.number(23.7).int == nil)
+    #expect(JSONValue.number(.nan).int == nil)
+}

@@ -12,7 +12,7 @@ let package = Package(
     targets: [
         .target(name: "ArMacCore", path: "Sources/ArMacCore"),
         .executableTarget(name: "ArMac", dependencies: ["ArMacCore"], path: "Sources/ArMac"),
-        .executableTarget(name: "ArMacCLI", dependencies: ["ArMacCore"], path: "Sources/armac"),
+        .executableTarget(name: "ArMacCLI", dependencies: ["ArMacCore"], path: "Sources/ArMacCLI"),
         .testTarget(
             name: "ArMacCoreTests",
             dependencies: ["ArMacCore"],
