@@ -1,0 +1,12 @@
+{
+  "runState": {"currentState": "NORMAL"},
+  "airConJobMode": {"currentJobMode": "COOL"},
+  "operation": {"airConOperationMode": "POWER_OFF"},
+  "temperature": {"currentTemperature": 30, "targetTemperature": 26, "unit": "C", "minTargetTemperature": 16, "maxTargetTemperature": 30},
+  "temperatureInUnits": [{"currentTemperature": 30, "targetTemperature": 26, "minTargetTemperature": 16, "maxTargetTemperature": 30, "unit": "C"}, {"currentTemperature": 86, "targetTemperature": 78, "minTargetTemperature": 60, "maxTargetTemperature": 86, "unit": "F"}],
+  "airFlow": {"windStrength": "AUTO", "windStrengthDetail": "NATURE"},
+  "windDirection": {"rotateUpDown": false},
+  "display": {"light": "ON"},
+  "timer": {"absoluteStartTimer": "UNSET", "absoluteStopTimer": "UNSET"},
+  "sleepTimer": {"relativeStopTimer": "UNSET"}
+}
