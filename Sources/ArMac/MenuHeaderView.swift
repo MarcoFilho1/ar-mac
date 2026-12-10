@@ -48,6 +48,9 @@ struct MenuHeaderView: View {
             Text(state?.target.map(MenuText.temperature) ?? "—")
                 .font(.system(size: 17, weight: .medium))
                 .monospacedDigit()
+                // Os números rolam para cima ou para baixo ao mudar a temperatura.
+                .contentTransition(.numericText(value: state?.target ?? 0))
+                .animation(.snappy(duration: 0.25), value: state?.target)
                 .frame(minWidth: 46)
             StepButton(symbol: "plus", label: "Aumentar") { model.stepTarget(by: 0.5) }
                 .disabled((state?.target ?? 30) >= 30)
@@ -82,19 +85,24 @@ struct MenuBlockRow: View {
     let caption: String
     let highlighted: Bool
     let enabled: Bool
+    /// Segundos por volta do ícone girando (o ventilador com o ar ligado); nil = parado.
+    var spinPeriod: Double? = nil
     @State private var hover = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
+            icon
                 .foregroundStyle(highlighted ? Color.white : Color.primary)
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(highlighted ? Color.accentColor : Color.primary.opacity(0.12)))
+                .animation(.easeInOut(duration: 0.25), value: highlighted)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
+                    .contentTransition(.interpolate)
+                    .animation(.snappy(duration: 0.25), value: title)
                 Text(caption)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -108,13 +116,30 @@ struct MenuBlockRow: View {
         .frame(height: 48)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .fill(Color.primary.opacity(hover && enabled ? 0.13 : 0.07)))
+        .animation(.easeOut(duration: 0.12), value: hover)
         .opacity(enabled ? 1 : 0.4)
+        .animation(.easeInOut(duration: 0.25), value: enabled)
         .padding(.horizontal, 14)
         .padding(.vertical, 3)
         .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity)
         .onHover { hover = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(caption): \(title)")
+    }
+
+    /// Ícone do bloco: troca com efeito do SF Symbols e, se tiver `spinPeriod`, gira sem parar.
+    @ViewBuilder private var icon: some View {
+        let image = Image(systemName: symbol)
+            .font(.system(size: 12, weight: .medium))
+            .contentTransition(.symbolEffect(.replace))
+        if let period = spinPeriod, enabled, !reduceMotion {
+            TimelineView(.animation) { context in
+                let turns = context.date.timeIntervalSinceReferenceDate / period
+                image.rotationEffect(.degrees(turns.truncatingRemainder(dividingBy: 1) * 360))
+            }
+        } else {
+            image
+        }
     }
 }
 
@@ -131,7 +156,7 @@ private struct PowerSwitchStyle: ToggleStyle {
                         .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
                         .padding(2)
                 }
-                .animation(.easeOut(duration: 0.15), value: configuration.isOn)
+                .animation(.spring(response: 0.28, dampingFraction: 0.68), value: configuration.isOn)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

@@ -388,6 +388,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         return view
     }
 
+    /// O ventilador do bloco gira mais rápido nos níveis mais altos: 2,4 s por volta no Nível 1, 1 s no 5.
+    private static func fanSpinPeriod(_ fan: FanSetting?) -> Double? {
+        switch fan {
+        case .level(let n): return 2.4 - 0.35 * Double(max(1, min(5, n)) - 1)
+        case .auto: return 1.6
+        case nil: return nil
+        }
+    }
+
     private func renderBlocks(state: ACState?, controls: Bool) {
         let on = state?.power ?? false
         (modeItem.view as? NSHostingView<MenuBlockRow>)?.rootView = MenuBlockRow(
@@ -396,7 +405,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             caption: "Modo", highlighted: on, enabled: controls)
         (fanItem.view as? NSHostingView<MenuBlockRow>)?.rootView = MenuBlockRow(
             symbol: "fan", title: state?.fan?.title ?? "—",
-            caption: "Ventilação", highlighted: false, enabled: controls)
+            caption: "Ventilação", highlighted: false, enabled: controls,
+            spinPeriod: Self.fanSpinPeriod(state?.fan))
         // Sem submenu com o ar desligado: o bloco fica apagado e não abre nada.
         modeItem.submenu = controls ? modeMenu : nil
         fanItem.submenu = controls ? fanMenu : nil
