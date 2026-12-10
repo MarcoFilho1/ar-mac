@@ -262,11 +262,6 @@ public final class AppModel {
         settingsStore.save(settings)
     }
 
-    public func setShowTempInMenuBar(_ on: Bool) {
-        settings.showTempInMenuBar = on
-        settingsStore.save(settings)
-    }
-
     /// Só guarda a escolha; o registro no sistema (`SMAppService`) fica com a janela.
     public func setLaunchAtLogin(_ on: Bool) {
         settings.launchAtLogin = on

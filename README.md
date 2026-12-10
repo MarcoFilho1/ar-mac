@@ -4,7 +4,7 @@ App nativo para macOS que controla um ar-condicionado LG ThinQ pela barra de men
 
 ## O que faz
 
-- Mostra um ícone na barra de menus com o controle do dia a dia: ligar, desligar, temperatura, modo e ventilação.
+- Mostra um floco na barra de menus: aceso com o ar ligado, apagado com o ar desligado. O menu tem o controle do dia a dia: ligar, desligar, temperatura, modo e ventilação.
 - Abre uma janela completa (⌘O) com Energia, Timers, Presets e Ajustes.
 - Mostra o gasto de energia em R$: hoje, total do mês, projeção do mês e comparação entre dias e meses.
 - Oferece "desligar daqui a X min". O app converte o pedido em um timer por horário, que o próprio ar guarda.

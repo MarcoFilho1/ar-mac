@@ -8,10 +8,9 @@ public enum MenuText {
         return String(format: "%.1f", t).replacingOccurrences(of: ".", with: ",") + "°"
     }
 
-    /// Texto ao lado do ícone: só com o ar ligado e o ajuste ativo.
-    public static func statusItemTitle(state: ACState?, showTemp: Bool) -> String? {
-        guard showTemp, let state, state.power, let target = state.target else { return nil }
-        return temperature(target)
+    /// O floco da barra de menus fica aceso só com o ar ligado; apagado quando está desligado ou sem estado.
+    public static func statusIconLit(state: ACState?) -> Bool {
+        state?.power == true
     }
 
     public static func modeTitle(_ mode: ACMode) -> String {

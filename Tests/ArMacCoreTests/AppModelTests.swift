@@ -421,12 +421,9 @@ private struct Harness {
                          presetStore: PresetStore(fileURL: FileManager.default.temporaryDirectory
                             .appendingPathComponent(suite).appendingPathComponent("p.json")),
                          calendar: fortaleza)
-    model.setShowTempInMenuBar(false)
     model.setLaunchAtLogin(true)
-    #expect(model.settings.showTempInMenuBar == false)
     #expect(model.settings.launchAtLogin == true)
     let saved = SettingsStore(defaults: defaults).load()
-    #expect(saved.showTempInMenuBar == false)
     #expect(saved.launchAtLogin == true)
 }
 

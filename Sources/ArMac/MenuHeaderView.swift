@@ -1,19 +1,11 @@
 import ArMacCore
 import SwiftUI
 
-/// Bloco que abre um submenu de opções ao lado.
-enum HeaderBlock {
-    case mode, fan
-}
-
-/// Topo do menu: nome + chave, quarto + alvo com − e +, blocos Modo e Ventilação.
+/// Topo do menu: nome + chave, quarto + alvo com − e +. Os blocos Modo e Ventilação são linhas próprias (`MenuBlockRow`).
 struct MenuHeaderView: View {
     static let width: CGFloat = 300
-    static let space = "menuHeader"
 
     let model: AppModel
-    /// Clique num bloco: retângulo do bloco no espaço `space` (origem no topo à esquerda).
-    let onBlock: (HeaderBlock, CGRect) -> Void
 
     private var state: ACState? { model.state }
     private var isOn: Bool { state?.power ?? false }
@@ -33,35 +25,20 @@ struct MenuHeaderView: View {
             }
             .padding(.bottom, 6)
 
-            Group {
-                HStack {
-                    Text(state?.room.map { "Quarto em " + MenuText.temperature($0) } ?? "Quarto —")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    stepper
-                }
-                .padding(.bottom, 10)
-
-                HStack(spacing: 8) {
-                    BlockTile(symbol: state?.mode?.symbol ?? "snowflake",
-                              title: state?.mode.map(MenuText.modeTitle) ?? "—",
-                              caption: "Modo",
-                              highlighted: isOn) { onBlock(.mode, $0) }
-                    BlockTile(symbol: "fan",
-                              title: state?.fan?.title ?? "—",
-                              caption: "Ventilação",
-                              highlighted: false) { onBlock(.fan, $0) }
-                }
+            HStack {
+                Text(state?.room.map { "Quarto em " + MenuText.temperature($0) } ?? "Quarto —")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                stepper
             }
             .opacity(controlsEnabled ? 1 : 0.4)
             .disabled(!controlsEnabled)
         }
         .padding(.horizontal, 14)
         .padding(.top, 8)
-        .padding(.bottom, 10)
-        .frame(width: Self.width, alignment: .leading)
-        .coordinateSpace(name: Self.space)
+        .padding(.bottom, 6)
+        .frame(minWidth: Self.width, maxWidth: .infinity, alignment: .leading)
     }
 
     private var stepper: some View {
@@ -71,6 +48,9 @@ struct MenuHeaderView: View {
             Text(state?.target.map(MenuText.temperature) ?? "—")
                 .font(.system(size: 17, weight: .medium))
                 .monospacedDigit()
+                // Os números rolam para cima ou para baixo ao mudar a temperatura.
+                .contentTransition(.numericText(value: state?.target ?? 0))
+                .animation(.snappy(duration: 0.25), value: state?.target)
                 .frame(minWidth: 46)
             StepButton(symbol: "plus", label: "Aumentar") { model.stepTarget(by: 0.5) }
                 .disabled((state?.target ?? 30) >= 30)
@@ -98,46 +78,68 @@ private struct StepButton: View {
     }
 }
 
-private struct BlockTile: View {
+/// Bloco Modo ou Ventilação: uma linha própria do menu, com submenu que abre ao lado ao passar o mouse.
+struct MenuBlockRow: View {
     let symbol: String
     let title: String
     let caption: String
     let highlighted: Bool
-    let action: (CGRect) -> Void
+    let enabled: Bool
+    /// Segundos por volta do ícone girando (o ventilador com o ar ligado); nil = parado.
+    var spinPeriod: Double? = nil
     @State private var hover = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        GeometryReader { geo in
-            let frame = geo.frame(in: .named(MenuHeaderView.space))
-            Button { action(frame) } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: symbol)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(highlighted ? Color.white : Color.primary)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(highlighted ? Color.accentColor : Color.primary.opacity(0.12)))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(title)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        Text(caption + " ›")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 10)
-                .frame(width: geo.size.width, height: geo.size.height)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.primary.opacity(hover ? 0.13 : 0.07)))
-                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        HStack(spacing: 9) {
+            icon
+                .foregroundStyle(highlighted ? Color.white : Color.primary)
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(highlighted ? Color.accentColor : Color.primary.opacity(0.12)))
+                .animation(.easeInOut(duration: 0.25), value: highlighted)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .contentTransition(.interpolate)
+                    .animation(.snappy(duration: 0.25), value: title)
+                Text(caption)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(caption): \(title)")
-            .onHover { hover = $0 }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
         }
-        .frame(height: 50)
+        .padding(.horizontal, 10)
+        .frame(height: 48)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.primary.opacity(hover && enabled ? 0.13 : 0.07)))
+        .animation(.easeOut(duration: 0.12), value: hover)
+        .opacity(enabled ? 1 : 0.4)
+        .animation(.easeInOut(duration: 0.25), value: enabled)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 3)
+        .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity)
+        .onHover { hover = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(caption): \(title)")
+    }
+
+    /// Ícone do bloco: troca com efeito do SF Symbols e, se tiver `spinPeriod`, gira sem parar.
+    @ViewBuilder private var icon: some View {
+        let image = Image(systemName: symbol)
+            .font(.system(size: 12, weight: .medium))
+            .contentTransition(.symbolEffect(.replace))
+        if let period = spinPeriod, enabled, !reduceMotion {
+            TimelineView(.animation) { context in
+                let turns = context.date.timeIntervalSinceReferenceDate / period
+                image.rotationEffect(.degrees(turns.truncatingRemainder(dividingBy: 1) * 360))
+            }
+        } else {
+            image
+        }
     }
 }
 
@@ -154,7 +156,7 @@ private struct PowerSwitchStyle: ToggleStyle {
                         .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
                         .padding(2)
                 }
-                .animation(.easeOut(duration: 0.15), value: configuration.isOn)
+                .animation(.spring(response: 0.28, dampingFraction: 0.68), value: configuration.isOn)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)

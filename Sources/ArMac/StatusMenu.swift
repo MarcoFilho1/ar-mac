@@ -18,6 +18,14 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     // Itens fixos: criados uma vez e atualizados no lugar (o menu pode estar aberto).
     private let headerItem = NSMenuItem()
+    /// Blocos Modo e Ventilação: linhas com visual próprio e submenu ao lado, como as outras linhas.
+    /// (Um NSMenu.popUp aberto de dentro do menu da barra não aparece.)
+    private let modeItem = NSMenuItem()
+    private let modeMenu = NSMenu()
+    private var modeItems: [(mode: ACMode, item: NSMenuItem)] = []
+    private let fanItem = NSMenuItem()
+    private let fanMenu = NSMenu()
+    private var fanItems: [(fan: FanSetting, item: NSMenuItem)] = []
     private let headerSeparator = NSMenuItem.separator()
     private let bannerItem = NSMenuItem()
     private let swingItem = NSMenuItem()
@@ -59,7 +67,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             let image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "ar-mac")
             image?.isTemplate = true
             button.image = image
-            button.imagePosition = .imageLeading
+            button.imagePosition = .imageOnly
+            button.appearsDisabled = true
         }
         buildMenu()
         statusItem.menu = menu
@@ -80,6 +89,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     func menuDidClose(_ menu: NSMenu) {
         model.menuVisibility(false)
+
     }
 
     // MARK: - Observação
@@ -102,13 +112,28 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.delegate = self
         menu.autoenablesItems = false
 
-        let header = NSHostingView(rootView: MenuHeaderView(model: model) { [weak self] block, rect in
-            RunLoop.main.perform(inModes: [.common]) {
-                MainActor.assumeIsolated { self?.showBlock(block, at: rect) }
-            }
-        })
-        header.frame = NSRect(origin: .zero, size: header.fittingSize)
-        headerItem.view = header
+        let header = NSHostingView(rootView: MenuHeaderView(model: model))
+        headerItem.view = fullWidth(header)
+
+        modeItems = ACMode.allCases.map { mode in
+            let item = configured(NSMenuItem(), MenuText.modeTitle(mode), #selector(pickMode(_:)))
+            item.representedObject = mode.rawValue
+            item.image = symbol(mode.symbol)
+            return (mode, item)
+        }
+        let fans: [FanSetting] = (1...5).map(FanSetting.level) + [.auto]
+        fanItems = fans.enumerated().map { index, fan in
+            (fan, configured(NSMenuItem(), fan.title, #selector(pickFan(_:)), tag: index))
+        }
+        modeMenu.autoenablesItems = false
+        modeItems.forEach { modeMenu.addItem($0.item) }
+        fanMenu.autoenablesItems = false
+        fanItems.forEach { fanMenu.addItem($0.item) }
+        modeItem.view = NSHostingView(rootView: MenuBlockRow(symbol: "snowflake", title: "—", caption: "Modo",
+                                                             highlighted: false, enabled: false))
+        fanItem.view = NSHostingView(rootView: MenuBlockRow(symbol: "fan", title: "—", caption: "Ventilação",
+                                                            highlighted: false, enabled: false))
+        for item in [modeItem, fanItem] { item.view = item.view.map(fullWidth) }
 
         bannerItem.isEnabled = false
         bannerItem.image = symbol("exclamationmark.triangle.fill", color: .systemOrange)
@@ -166,7 +191,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         configured(quitItem, "Sair", #selector(quit))
         quitItem.keyEquivalent = "q"
 
-        for item in [headerItem, headerSeparator, bannerItem, swingItem, timerItem, presetsItem,
+        for item in [headerItem, modeItem, fanItem, headerSeparator, bannerItem, swingItem, timerItem, presetsItem,
                      energyItem, lightItem, windowSeparator, openWindowItem, settingsItem,
                      tokenItem, tokenSeparator, quitItem, statusSeparator, statusLineItem] {
             menu.addItem(item)
@@ -240,11 +265,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let invalid = connection.needsToken
 
         if let button = statusItem.button {
-            let title = invalid ? nil : MenuText.statusItemTitle(state: state, showTemp: model.settings.showTempInMenuBar)
-            button.title = title ?? ""
+            let lit = !invalid && MenuText.statusIconLit(state: state)
+            button.appearsDisabled = !lit
+            button.setAccessibilityValue(lit ? "Ligado" : "Desligado")
         }
 
-        let normalItems = [headerItem, headerSeparator, swingItem, timerItem, presetsItem, energyItem,
+        let normalItems = [headerItem, modeItem, fanItem, headerSeparator, swingItem, timerItem, presetsItem, energyItem,
                            lightItem, windowSeparator, openWindowItem, settingsItem,
                            statusSeparator, statusLineItem]
         for item in normalItems { item.isHidden = invalid }
@@ -258,6 +284,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
         let on = state?.power ?? false
         let controls = on && state != nil
+        renderBlocks(state: state, controls: controls)
 
         // Movimento do vento
         swingItem.attributedTitle = row("Movimento do vento", state?.swing.map { $0 ? "Ligado" : "Desligado" }, tab: Self.mainTab)
@@ -352,32 +379,39 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     // MARK: - Blocos Modo e Ventilação
 
-    private func showBlock(_ block: HeaderBlock, at rect: CGRect) {
-        guard let view = headerItem.view, let state = model.state else { return }
-        let options = NSMenu()
-        options.autoenablesItems = false
-        switch block {
-        case .mode:
-            options.addItem(.sectionHeader(title: "Modo"))
-            for mode in ACMode.allCases {
-                let item = configured(NSMenuItem(), MenuText.modeTitle(mode), #selector(pickMode(_:)))
-                item.representedObject = mode.rawValue
-                item.image = symbol(mode.symbol)
-                item.state = state.mode == mode ? .on : .off
-                options.addItem(item)
-            }
-        case .fan:
-            options.addItem(.sectionHeader(title: "Ventilação"))
-            let settings: [FanSetting] = (1...5).map(FanSetting.level) + [.auto]
-            for (index, fan) in settings.enumerated() {
-                let item = configured(NSMenuItem(), fan.title, #selector(pickFan(_:)), tag: index)
-                item.state = state.fan == fan ? .on : .off
-                options.addItem(item)
-            }
+    /// Vista própria que acompanha a largura do menu, para alinhar com as setas e os textos à direita das linhas.
+    private func fullWidth(_ view: NSView) -> NSView {
+        let size = view.fittingSize // antes de tirar o tamanho intrínseco
+        (view as? NSHostingSizing)?.disableIntrinsicSizing()
+        view.frame = NSRect(origin: .zero, size: size)
+        view.autoresizingMask = [.width]
+        return view
+    }
+
+    /// O ventilador do bloco gira mais rápido nos níveis mais altos: 2,4 s por volta no Nível 1, 1 s no 5.
+    private static func fanSpinPeriod(_ fan: FanSetting?) -> Double? {
+        switch fan {
+        case .level(let n): return 2.4 - 0.35 * Double(max(1, min(5, n)) - 1)
+        case .auto: return 1.6
+        case nil: return nil
         }
-        // À esquerda do painel inteiro (os dois blocos), alinhado ao topo do bloco.
-        let y = view.isFlipped ? rect.minY : view.bounds.height - rect.minY
-        options.popUp(positioning: nil, at: NSPoint(x: -options.size.width - 8, y: y), in: view)
+    }
+
+    private func renderBlocks(state: ACState?, controls: Bool) {
+        let on = state?.power ?? false
+        (modeItem.view as? NSHostingView<MenuBlockRow>)?.rootView = MenuBlockRow(
+            symbol: state?.mode?.symbol ?? "snowflake",
+            title: state?.mode.map(MenuText.modeTitle) ?? "—",
+            caption: "Modo", highlighted: on, enabled: controls)
+        (fanItem.view as? NSHostingView<MenuBlockRow>)?.rootView = MenuBlockRow(
+            symbol: "fan", title: state?.fan?.title ?? "—",
+            caption: "Ventilação", highlighted: false, enabled: controls,
+            spinPeriod: Self.fanSpinPeriod(state?.fan))
+        // Sem submenu com o ar desligado: o bloco fica apagado e não abre nada.
+        modeItem.submenu = controls ? modeMenu : nil
+        fanItem.submenu = controls ? fanMenu : nil
+        for (mode, item) in modeItems { item.state = state?.mode == mode ? .on : .off }
+        for (fan, item) in fanItems { item.state = state?.fan == fan ? .on : .off }
     }
 
     // MARK: - Ações
@@ -412,4 +446,11 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     @objc private func openMain() { openWindow(.energy) }
     @objc private func openSettings() { openWindow(.settings) }
     @objc private func quit() { NSApp.terminate(nil) }
+}
+
+/// Tira o tamanho intrínseco das NSHostingView do menu: o menu decide a largura, e a vista acompanha.
+@MainActor
+private protocol NSHostingSizing { func disableIntrinsicSizing() }
+extension NSHostingView: NSHostingSizing {
+    func disableIntrinsicSizing() { sizingOptions = [] }
 }
