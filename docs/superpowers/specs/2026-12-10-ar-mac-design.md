@@ -76,7 +76,7 @@ Fatos confirmados contra o app ThinQ: o timer absoluto vale **uma vez** ("Horár
 
 Protótipo: `.superpowers/brainstorm/62834-1796914024/content/barra-de-menus-completa.html` (opção 2).
 
-- Ícone `❄︎` (SF Symbol equivalente) na barra; ao lado, a temperatura alvo ("23°") quando ligado. Desligado: só o ícone. Mostrar a temperatura é um ajuste.
+- Só o ícone `❄︎` (SF Symbol `snowflake`) na barra, sem texto: aceso com o ar ligado, apagado com o ar desligado ou sem estado.
 - Painel (popover/`MenuBarExtra` em estilo janela), de cima para baixo:
   1. Nome do aparelho + chave liga/desliga.
   2. "Quarto em 30°" + temperatura alvo com − e + (passo 0,5°).
@@ -102,7 +102,7 @@ Janela com barra lateral (estilo Ajustes do Sistema). No topo da barra lateral: 
 1. **Energia** (seção inicial): três cartões — Hoje (R$ grande, kWh embaixo), Mês atual (R$, kWh, "desde DD/MM" quando o mês começou sem dados), Projeção do mês (média diária dos dias com dados × dias do mês). Gráfico "Comparação" com abas **Dias** e **Meses**; barras com o valor em R$ em cima; dias/meses sem dados aparecem como traço e uma nota explica o motivo.
 2. **Timers**: Horário único (Ligar às / Desligar às, com seletor de hora e chave); "Desligar daqui a…" (30 min–3 h, mostra o horário que será marcado); Timer de sono (horas + chave). Aviso: programação que repete fica no app ThinQ.
 3. **Presets**: lista com ícone, nome, ajustes em etiquetas, botão Editar; botão "+ Novo preset". Os presets aparecem no menu da barra.
-4. **Ajustes**: Conta LG (token no Keychain, botão Trocar…; aparelho e modelo); Conta de luz (tarifa R$/kWh com impostos, com dica "valor total ÷ kWh consumidos"); App (abrir com o Mac, temperatura ao lado do ícone, atalho global para abrir o menu).
+4. **Ajustes**: Conta LG (token no Keychain, botão Trocar…; aparelho e modelo); Conta de luz (tarifa R$/kWh com impostos, com dica "valor total ÷ kWh consumidos"); App (abrir com o Mac, atalho global para abrir o menu).
 
 Mudar a tarifa recalcula todos os valores em reais na hora.
 

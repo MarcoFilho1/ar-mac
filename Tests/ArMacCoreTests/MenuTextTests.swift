@@ -28,12 +28,10 @@ private func state(power: Bool = true, target: Double? = 23,
     #expect(MenuText.temperature(23.5) == "23,5°")
 }
 
-@Test func statusItemTitleOnlyWhenOnAndAllowed() {
-    #expect(MenuText.statusItemTitle(state: state(target: 25.5), showTemp: true) == "25,5°")
-    #expect(MenuText.statusItemTitle(state: state(power: false), showTemp: true) == nil)
-    #expect(MenuText.statusItemTitle(state: state(), showTemp: false) == nil)
-    #expect(MenuText.statusItemTitle(state: state(target: nil), showTemp: true) == nil)
-    #expect(MenuText.statusItemTitle(state: nil, showTemp: true) == nil)
+@Test func statusIconLitOnlyWhenOn() {
+    #expect(MenuText.statusIconLit(state: state(target: 25.5)) == true)
+    #expect(MenuText.statusIconLit(state: state(power: false)) == false)
+    #expect(MenuText.statusIconLit(state: nil) == false)
 }
 
 @Test func modeTitlesForTheMenu() {

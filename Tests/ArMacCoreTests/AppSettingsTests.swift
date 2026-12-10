@@ -20,7 +20,6 @@ import Testing
     let store = SettingsStore(defaults: defaults)
     let first = store.load()
     #expect(first.tariff == Decimal(string: "0.95"))
-    #expect(first.showTempInMenuBar == true)
     #expect(first.launchAtLogin == false)
     #expect(UUID(uuidString: first.clientID) != nil)
     #expect(store.load().clientID == first.clientID)

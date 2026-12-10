@@ -140,9 +140,6 @@ struct SettingsView: View {
         Section {
             Toggle("Abrir com o Mac", isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) { setLaunchAtLogin(launchAtLogin) }
-            Toggle("Mostrar temperatura ao lado do ícone", isOn: Binding(
-                get: { model.settings.showTempInMenuBar },
-                set: { model.setShowTempInMenuBar($0) }))
             LabeledContent("Atalho para abrir o menu") {
                 Text("⌥⌘A").foregroundStyle(.secondary)
             }

@@ -59,7 +59,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             let image = NSImage(systemSymbolName: "snowflake", accessibilityDescription: "ar-mac")
             image?.isTemplate = true
             button.image = image
-            button.imagePosition = .imageLeading
+            button.imagePosition = .imageOnly
+            button.appearsDisabled = true
         }
         buildMenu()
         statusItem.menu = menu
@@ -240,8 +241,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let invalid = connection.needsToken
 
         if let button = statusItem.button {
-            let title = invalid ? nil : MenuText.statusItemTitle(state: state, showTemp: model.settings.showTempInMenuBar)
-            button.title = title ?? ""
+            let lit = !invalid && MenuText.statusIconLit(state: state)
+            button.appearsDisabled = !lit
+            button.setAccessibilityValue(lit ? "Ligado" : "Desligado")
         }
 
         let normalItems = [headerItem, headerSeparator, swingItem, timerItem, presetsItem, energyItem,

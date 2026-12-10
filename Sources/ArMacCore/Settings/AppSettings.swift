@@ -2,24 +2,21 @@ import Foundation
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public var tariff: Decimal? = Decimal(string: "0.95")
-    public var showTempInMenuBar = true
     public var launchAtLogin = false
     public var clientID: String
 
-    public init(tariff: Decimal? = Decimal(string: "0.95"), showTempInMenuBar: Bool = true, launchAtLogin: Bool = false, clientID: String = UUID().uuidString) {
+    public init(tariff: Decimal? = Decimal(string: "0.95"), launchAtLogin: Bool = false, clientID: String = UUID().uuidString) {
         self.tariff = tariff
-        self.showTempInMenuBar = showTempInMenuBar
         self.launchAtLogin = launchAtLogin
         self.clientID = clientID
     }
 
-    enum CodingKeys: String, CodingKey { case tariff, showTempInMenuBar, launchAtLogin, clientID }
+    enum CodingKeys: String, CodingKey { case tariff, launchAtLogin, clientID }
 
     // A tarifa vai como texto para não perder precisão no JSON.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         tariff = try c.decodeIfPresent(String.self, forKey: .tariff).flatMap { Decimal(string: $0) }
-        showTempInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showTempInMenuBar) ?? true
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
         clientID = try c.decode(String.self, forKey: .clientID)
     }
@@ -27,7 +24,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(tariff.map { "\($0)" }, forKey: .tariff)
-        try c.encode(showTempInMenuBar, forKey: .showTempInMenuBar)
         try c.encode(launchAtLogin, forKey: .launchAtLogin)
         try c.encode(clientID, forKey: .clientID)
     }
