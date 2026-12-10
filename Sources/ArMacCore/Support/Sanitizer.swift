@@ -38,22 +38,39 @@ public enum Sanitizer {
     }
 
     private static func cleanMember(key: String, value: JSONValue, session: Session) -> JSONValue {
-        let original: String
+        if key == "alias", case .string = value { return .string("Ar-condicionado") }
+        guard let prefix = prefix(for: key) else { return clean(value, session: session) }
         switch value {
-        case .string(let s): original = s
-        case .number(let n): original = String(n)
-        default: return clean(value, session: session)
-        }
-        switch key {
-        case "alias": return .string("Ar-condicionado")
-        case "deviceId": return .string(session.replacement(for: original, prefix: "DEVICE"))
-        case "serialNo": return .string(session.replacement(for: original, prefix: "SERIAL"))
-        case "groupId": return .string(session.replacement(for: original, prefix: "GROUP"))
+        case .string, .number:
+            return replace(value, prefix: prefix, session: session) ?? value
+        case .array(let items):
+            // Lista de identificadores (por exemplo `deviceIds`): troca cada valor solto.
+            return .array(items.map { replace($0, prefix: prefix, session: session) ?? clean($0, session: session) })
         default:
-            if key == "id" || key.hasSuffix("Id") {
-                return .string(session.replacement(for: original, prefix: "ID"))
-            }
-            return value
+            return clean(value, session: session)
+        }
+    }
+
+    private static func replace(_ value: JSONValue, prefix: String, session: Session) -> JSONValue? {
+        switch value {
+        case .string(let s): return .string(session.replacement(for: s, prefix: prefix))
+        case .number(let n): return .string(session.replacement(for: String(n), prefix: prefix))
+        default: return nil
+        }
+    }
+
+    /// Prefixo da troca para chaves de identificador; `nil` para as outras.
+    /// Sem diferença de maiúsculas: "id", "...id", "...ids" e "...No" (como `userNo`).
+    private static func prefix(for key: String) -> String? {
+        let lower = key.lowercased()
+        switch lower {
+        case "deviceid", "deviceids": return "DEVICE"
+        case "serialno": return "SERIAL"
+        case "groupid", "groupids": return "GROUP"
+        default:
+            let isID = lower == "id" || lower.hasSuffix("id") || lower.hasSuffix("ids")
+                || lower == "no" || key.hasSuffix("No")
+            return isID ? "ID" : nil
         }
     }
 }

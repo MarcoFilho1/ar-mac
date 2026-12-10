@@ -5,14 +5,6 @@ public enum ACMode: String, CaseIterable, Sendable, Codable {
     case dry = "AIR_DRY"
     case fan = "FAN"
 
-    public var title: String {
-        switch self {
-        case .cool: return "Frio"
-        case .dry: return "Desumidificação"
-        case .fan: return "Ventilação"
-        }
-    }
-
     public var symbol: String {
         switch self {
         case .cool: return "snowflake"
