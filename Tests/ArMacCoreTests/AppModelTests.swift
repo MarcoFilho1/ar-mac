@@ -24,6 +24,8 @@ final class TestClock: Clock, @unchecked Sendable {
     private var sleepers: [Sleeper] = []
 
     var now: Instant { lock.withLock { _now } }
+    /// Quantas tarefas estão dormindo neste relógio agora.
+    var sleeperCount: Int { lock.withLock { sleepers.count } }
     var minimumResolution: Duration { .zero }
 
     func sleep(until deadline: Instant, tolerance: Duration?) async throws {
@@ -67,12 +69,6 @@ final class DateBox: @unchecked Sendable {
         get { lock.withLock { _value } }
         set { lock.withLock { _value = newValue } }
     }
-}
-
-private final class MemoryKeychain: KeychainBackend, @unchecked Sendable {
-    var items: [String: String] = [:]
-    func read(service: String) -> String? { items[service] }
-    func write(service: String, value: String) throws { items[service] = value }
 }
 
 private let fortaleza: Calendar = {
@@ -129,8 +125,11 @@ private struct Harness {
         for _ in 0..<5 { try? await Task.sleep(for: .milliseconds(2)) }
     }
 
-    func advance(_ d: Duration) async {
-        await settle()
+    /// Avança o relógio só depois de `sleepers` tarefas estarem dormindo nele
+    /// (padrão 2: consulta do estado + energia). Assim nenhum prazo é calculado depois do avanço.
+    func advance(_ d: Duration, sleepers: Int = 2) async {
+        await waitUntil { clock.sleeperCount >= sleepers }
+        #expect(clock.sleeperCount >= sleepers, "relógio avançado antes de as tarefas dormirem")
         clock.advance(by: d)
         await settle()
     }
@@ -146,13 +145,13 @@ private struct Harness {
     let h = Harness()
     await h.model.start()
     for i in 0..<5 {
-        if i > 0 { await h.advance(.milliseconds(250)) }
+        if i > 0 { await h.advance(.milliseconds(250), sleepers: 3) }
         h.model.stepTarget(by: -0.5)
     }
     #expect(h.model.state?.target == 23.5)
-    await h.advance(.milliseconds(500))
+    await h.advance(.milliseconds(500), sleepers: 3)
     #expect(h.fake.controls.isEmpty)
-    await h.advance(.milliseconds(100))
+    await h.advance(.milliseconds(100), sleepers: 3)
     await h.waitUntil { !h.fake.controls.isEmpty }
     #expect(h.fake.controls == [["temperature": ["targetTemperature": .number(23.5)]]])
 }
@@ -164,7 +163,7 @@ private struct Harness {
     await h.model.start()
     #expect(h.model.connection == .invalidToken)
     let calls = fake.stateCalls
-    for _ in 0..<60 { await h.advance(.seconds(5)) }
+    for _ in 0..<60 { await h.advance(.seconds(5), sleepers: 0) }
     #expect(fake.stateCalls == calls)
 }
 
@@ -251,7 +250,7 @@ private struct Harness {
     #expect(h.model.quickCool?.target == 23)
 
     h.fake.stateValue = acState(target: 16, room: 23, windStep: 5)
-    for _ in 0..<12 { await h.advance(.seconds(5)) }
+    for _ in 0..<12 { await h.advance(.seconds(5), sleepers: 3) }
     await h.waitUntil { h.fake.controls.count == 4 }
     #expect(Array(h.fake.controls.dropFirst(2)) == [
         ["temperature": ["targetTemperature": .number(23)]],
@@ -290,7 +289,7 @@ private struct Harness {
     await h.model.start()
     h.model.setTariff(text: "abc")
     #expect(h.model.banner == "Tarifa inválida.")
-    await h.advance(.seconds(3))
+    await h.advance(.seconds(3), sleepers: 3)
     await h.waitUntil { h.model.banner == nil }
     #expect(h.model.banner == nil)
 }
@@ -311,8 +310,41 @@ private struct Harness {
     await h.model.setLight(false).value
     #expect(h.model.connection == .invalidToken)
     let calls = fake.stateCalls
-    for _ in 0..<12 { await h.advance(.seconds(5)) }
+    for _ in 0..<12 { await h.advance(.seconds(5), sleepers: 0) }
     #expect(fake.stateCalls == calls)
+}
+
+@MainActor @Test func offlineAtLaunchKeepsTrying() async {
+    let fake = FakeThinQ()
+    fake.devicesError = .offline
+    let h = Harness(fake: fake)
+    await h.model.start()
+    #expect(h.model.connection == .offline(lastRead: nil))
+    #expect(fake.stateCalls == 0)
+
+    fake.devicesError = nil
+    await h.advance(.seconds(30))
+    await h.waitUntil { h.model.state != nil }
+    #expect(fake.stateCalls == 1)
+    #expect(h.model.connection == .ok(lastRead: date(14, 0)))
+    #expect(h.model.deviceAlias == "Ar-condicionado")
+    #expect(h.model.energy != nil)
+}
+
+@MainActor @Test func invalidTokenStopsQuickCool() async {
+    let h = Harness(state: acState(room: 30, windStep: 3))
+    await h.model.start()
+    await h.model.apply(Preset.defaults[3]).value
+    #expect(h.model.quickCool != nil)
+
+    h.fake.stateError = .api(code: "1218", message: "INVALID_TOKEN_AGAIN")
+    await h.advance(.seconds(30), sleepers: 3)
+    await h.waitUntil { h.model.connection == .invalidToken }
+    #expect(h.model.connection == .invalidToken)
+    #expect(h.model.quickCool == nil)
+    let calls = h.fake.stateCalls
+    for _ in 0..<60 { await h.advance(.seconds(60), sleepers: 0) }
+    #expect(h.fake.stateCalls == calls)
 }
 
 @MainActor @Test func noTokenMeansInvalidToken() async {

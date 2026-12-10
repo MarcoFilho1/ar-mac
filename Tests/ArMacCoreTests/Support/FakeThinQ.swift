@@ -39,7 +39,17 @@ final class FakeThinQ: ThinQAPI, @unchecked Sendable {
     func holdFirstControl() { lock.withLock { _holdFirstControl = true } }
     func releaseControl() { lock.withLock { _holdFirstControl = false } }
 
-    func devices() async throws -> JSONValue { deviceList }
+    private var _devicesError: ThinQError?
+    /// Se definido, `devices` lança este erro.
+    var devicesError: ThinQError? {
+        get { lock.withLock { _devicesError } }
+        set { lock.withLock { _devicesError = newValue } }
+    }
+
+    func devices() async throws -> JSONValue {
+        if let error = devicesError { throw error }
+        return deviceList
+    }
     func profile(_ id: String) async throws -> JSONValue { .null }
     func state(_ id: String) async throws -> JSONValue {
         let error: ThinQError? = lock.withLock { _stateCalls += 1; return _stateError }

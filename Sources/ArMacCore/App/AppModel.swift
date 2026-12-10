@@ -74,7 +74,7 @@ public final class AppModel {
         let suite = "dev.marcofilho.armac.demo"
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ar-mac-demo")
         return AppModel(api: DemoThinQ(), clock: ContinuousClock(), now: Date.init,
-                        tokenStore: TokenStore(),
+                        tokenStore: TokenStore(backend: MemoryKeychain()),
                         settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite) ?? .standard),
                         presetStore: PresetStore(fileURL: dir.appendingPathComponent("presets.json")))
     }
@@ -97,8 +97,8 @@ public final class AppModel {
             }
         }
         await readNow()
-        guard controller != nil, connection != .invalidToken else { return }
-        await loadEnergy()
+        // Sem rede na abertura as consultas seguem: `readNow` procura o aparelho de novo.
+        guard connection != .invalidToken, connection != .noDevice else { return }
         startPolling()
         startEnergyLoop()
     }
@@ -211,6 +211,9 @@ public final class AppModel {
                 try? await clock.sleep(for: .milliseconds(Int(seconds * 1000)))
             })
             energyService = EnergyService(api: api, deviceID: found.id, calendar: calendar)
+            await refreshState()
+            await loadEnergy()
+            return
         }
         await refreshState()
     }
@@ -253,6 +256,7 @@ public final class AppModel {
     private func markInvalidToken() {
         connection = .invalidToken
         stopLoops()
+        cancelQuickCool()
     }
 
     // MARK: - Envio
@@ -414,4 +418,12 @@ public final class AppModel {
             self?.banner = nil
         }
     }
+}
+
+/// Keychain em memória: o modo demonstração nunca grava no Keychain real.
+final class MemoryKeychain: KeychainBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: String] = [:]
+    func read(service: String) -> String? { lock.withLock { items[service] } }
+    func write(service: String, value: String) throws { lock.withLock { items[service] = value } }
 }
