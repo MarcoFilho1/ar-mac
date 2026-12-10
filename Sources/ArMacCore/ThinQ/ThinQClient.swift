@@ -24,6 +24,12 @@ public enum ThinQError: Error, Equatable {
         return ["1103", "1218", "1302"].contains(code)
     }
 
+    /// 2302: comando de ligar/desligar com o ar já nesse estado.
+    public var isAlreadyInState: Bool {
+        guard case .api(let code, _) = self else { return false }
+        return code == "2302"
+    }
+
     /// 2208 FAIL_DEVICE_CONTROL, 2209: vale reenviar depois de uma pausa.
     public var isTransient: Bool {
         guard case .api(let code, _) = self else { return false }

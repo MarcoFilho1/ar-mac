@@ -12,26 +12,20 @@ public enum ACChange: Equatable, Sendable, Codable {
     case stopAt(HourMinute)
     case cancelStart
     case cancelStop
-    case sleep(minutes: Int)
-    case cancelSleep
 
     public var isValid: Bool {
         switch self {
         case .target(let t): return (16...30).contains(t) && (t * 2).rounded() == t * 2
         case .fan(.level(let n)): return (1...5).contains(n)
         case .startAt(let h), .stopAt(let h): return (0...23).contains(h.hour) && (0...59).contains(h.minute)
-        case .sleep(let m): return m >= 1
         default: return true
         }
     }
 }
 
 /// Uma parte de payload por mudança válida, na ordem fixa; o chamador junta com `merge`.
-public func controlPayloads(for changes: [ACChange], currentMode: ACMode?) -> [ControlPayload] {
+public func controlPayloads(for changes: [ACChange]) -> [ControlPayload] {
     let valid = changes.filter(\.isValid)
-    var requestedMode: ACMode?
-    for case .mode(let m) in valid { requestedMode = m }
-    let effectiveMode = requestedMode ?? currentMode
 
     func rank(_ c: ACChange) -> Int {
         switch c {
@@ -43,7 +37,6 @@ public func controlPayloads(for changes: [ACChange], currentMode: ACMode?) -> [C
         case .light: return 5
         case .startAt, .cancelStart: return 6
         case .stopAt, .cancelStop: return 7
-        case .sleep, .cancelSleep: return 8
         }
     }
     let ordered = valid.enumerated().sorted {
@@ -57,8 +50,7 @@ public func controlPayloads(for changes: [ACChange], currentMode: ACMode?) -> [C
         case .mode(let m):
             return ["airConJobMode": ["currentJobMode": .string(m.rawValue)]]
         case .target(let t):
-            let key = effectiveMode == .cool ? "coolTargetTemperature" : "targetTemperature"
-            return ["temperature": [key: .number(t), "unit": .string("C")]]
+            return ["temperature": ["targetTemperature": .number(t)]]
         case .fan(let f):
             return f.payload
         case .swing(let on):
@@ -75,11 +67,6 @@ public func controlPayloads(for changes: [ACChange], currentMode: ACMode?) -> [C
             return ["timer": ["absoluteStartTimer": .string("UNSET")]]
         case .cancelStop:
             return ["timer": ["absoluteStopTimer": .string("UNSET")]]
-        case .sleep(let minutes):
-            return ["sleepTimer": ["relativeHourToStop": .number(Double(minutes / 60)),
-                                   "relativeMinuteToStop": .number(Double(minutes % 60))]]
-        case .cancelSleep:
-            return ["sleepTimer": ["relativeStopTimer": .string("UNSET")]]
         }
     }
 }

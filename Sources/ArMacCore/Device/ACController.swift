@@ -5,7 +5,6 @@ public actor ACController {
     private let api: ThinQAPI
     private let deviceID: String
     private let sleep: @Sendable (Double) async -> Void
-    private var lastMode: ACMode?
     /// Fim da última operação enfileirada; a próxima espera por ele.
     private var tail: Task<Void, Never>?
 
@@ -22,19 +21,27 @@ public actor ACController {
     public func refresh() async throws -> ACState {
         try await enqueue {
             let state = ACState(state: try await self.api.state(self.deviceID))
-            self.lastMode = state.mode
             return state
         }
     }
 
+    /// O aparelho ignora payloads com vários recursos: envia um recurso por comando, em ordem.
     public func apply(_ changes: [ACChange]) async throws {
         try await enqueue {
-            let parts = controlPayloads(for: changes, currentMode: self.lastMode)
-            guard !parts.isEmpty else { return }
-            do {
-                try await self.send(merge(parts))
-            } catch let error as ThinQError where parts.count > 1 && !error.isTransient {
-                for part in parts { try await self.send(part) }
+            var order: [String] = []
+            var byResource: [String: [ControlPayload]] = [:]
+            for part in controlPayloads(for: changes) {
+                guard let resource = part.keys.first else { continue }
+                if byResource[resource] == nil { order.append(resource) }
+                byResource[resource, default: []].append(part)
+            }
+            for resource in order {
+                let payload = merge(byResource[resource] ?? [])
+                do {
+                    try await self.send(payload)
+                } catch let error as ThinQError where error.isAlreadyInState && resource == "operation" {
+                    continue // ligar o ar já ligado (ou desligar o desligado) conta como sucesso
+                }
             }
         }
     }
@@ -67,9 +74,6 @@ public actor ACController {
         while true {
             do {
                 try await api.control(deviceID, payload)
-                if let raw = payload["airConJobMode"]?["currentJobMode"]?.string, let mode = ACMode(rawValue: raw) {
-                    lastMode = mode
-                }
                 return
             } catch let error as ThinQError where error.isTransient && attempt < Self.retryDelays.count {
                 await sleep(Self.retryDelays[attempt])

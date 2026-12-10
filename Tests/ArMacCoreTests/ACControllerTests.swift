@@ -16,13 +16,38 @@ private func makeController(_ fake: FakeThinQ, _ recorder: SleepRecorder = Sleep
 }
 
 @Suite struct ACControllerTests {
-    @Test func appliesPresetInOneCommand() async throws {
+    @Test func sendsOneResourcePerCommand() async throws {
         let fake = FakeThinQ()
         let controller = makeController(fake)
-        try await controller.apply([.power(true), .mode(.cool), .target(23), .fan(.auto)])
-        #expect(fake.controls.count == 1)
-        let expected = merge(controlPayloads(for: [.power(true), .mode(.cool), .target(23), .fan(.auto)], currentMode: nil))
-        #expect(fake.controls[0] == expected)
+        try await controller.apply([.fan(.level(2)), .target(23), .mode(.cool)])
+        #expect(fake.controls.map { $0.keys.first! } == ["airConJobMode", "temperature", "airFlow"])
+        #expect(fake.controls.allSatisfy { $0.count == 1 })
+    }
+
+    @Test func sameResourceStaysTogether() async throws {
+        let fake = FakeThinQ()
+        let controller = makeController(fake)
+        try await controller.apply([.startAt(HourMinute(hour: 6, minute: 0)), .stopAt(HourMinute(hour: 23, minute: 30))])
+        #expect(fake.controls == [["timer": [
+            "absoluteHourToStart": .number(6), "absoluteMinuteToStart": .number(0),
+            "absoluteHourToStop": .number(23), "absoluteMinuteToStop": .number(30),
+        ]]])
+    }
+
+    @Test func stopsWhenAPartFails() async throws {
+        let fake = FakeThinQ(controlResults: [.success(()), .failure(.api(code: "2202", message: "y"))])
+        let controller = makeController(fake)
+        await #expect(throws: ThinQError.api(code: "2202", message: "y")) {
+            try await controller.apply([.power(true), .mode(.cool), .target(23)])
+        }
+        #expect(fake.controls.count == 2)
+    }
+
+    @Test func powerAlreadyInStateIsSuccess() async throws {
+        let fake = FakeThinQ(controlResults: [.failure(.api(code: "2302", message: "x"))])
+        let controller = makeController(fake)
+        try await controller.apply([.power(true), .mode(.cool)])
+        #expect(fake.controls.count == 2)
     }
 
     @Test func retriesTransientErrors() async throws {
@@ -43,57 +68,6 @@ private func makeController(_ fake: FakeThinQ, _ recorder: SleepRecorder = Sleep
         }
         #expect(fake.controls.count == 3)
         #expect(recorder.values == [1.5, 3.0])
-    }
-
-    @Test func transientExhaustedOnBatchDoesNotSplit() async throws {
-        let fake = FakeThinQ(controlResults: [transient(), transient(), transient()])
-        let controller = makeController(fake)
-        await #expect(throws: ThinQError.api(code: "2208", message: "x")) {
-            try await controller.apply([.power(true), .mode(.cool), .target(23)])
-        }
-        #expect(fake.controls.count == 3)
-    }
-
-    @Test func modeChangedByApplyIsUsedByNextApply() async throws {
-        let fake = FakeThinQ()
-        fake.stateValue = try fixture("state") // modo COOL
-        let controller = makeController(fake)
-        _ = try await controller.refresh()
-        try await controller.apply([.mode(.dry)])
-        try await controller.apply([.target(24)])
-        #expect(fake.controls[1] == merge(controlPayloads(for: [.target(24)], currentMode: .dry)))
-        #expect(fake.controls[1]["temperature"]?["targetTemperature"] == .number(24))
-    }
-
-    @Test func splitsWhenCombinedRefused() async throws {
-        let fake = FakeThinQ(controlResults: [.failure(.api(code: "2201", message: "x"))])
-        let controller = makeController(fake)
-        let changes: [ACChange] = [.power(true), .mode(.cool), .target(23)]
-        try await controller.apply(changes)
-        let parts = controlPayloads(for: changes, currentMode: nil)
-        #expect(fake.controls.count == 4)
-        #expect(fake.controls[0] == merge(parts))
-        #expect(Array(fake.controls.dropFirst()) == parts)
-    }
-
-    @Test func stopsWhenSplitPartFails() async throws {
-        let fake = FakeThinQ(controlResults: [
-            .failure(.api(code: "2201", message: "x")), .success(()), .failure(.api(code: "2202", message: "y")),
-        ])
-        let controller = makeController(fake)
-        await #expect(throws: ThinQError.api(code: "2202", message: "y")) {
-            try await controller.apply([.power(true), .mode(.cool), .target(23)])
-        }
-        #expect(fake.controls.count == 3)
-    }
-
-    @Test func singlePartDoesNotSplit() async throws {
-        let fake = FakeThinQ(controlResults: [.failure(.api(code: "2201", message: "x"))])
-        let controller = makeController(fake)
-        await #expect(throws: ThinQError.api(code: "2201", message: "x")) {
-            try await controller.apply([.power(true)])
-        }
-        #expect(fake.controls.count == 1)
     }
 
     @Test func commandsAreSerialized() async throws {
@@ -117,15 +91,6 @@ private func makeController(_ fake: FakeThinQ, _ recorder: SleepRecorder = Sleep
         let controller = makeController(fake)
         let state = try await controller.refresh()
         #expect(state == ACState(state: fake.stateValue))
-    }
-
-    @Test func applyUsesModeFromLastRefresh() async throws {
-        let fake = FakeThinQ()
-        fake.stateValue = try fixture("state")
-        let controller = makeController(fake)
-        let state = try await controller.refresh()
-        try await controller.apply([.target(24)])
-        #expect(fake.controls == [merge(controlPayloads(for: [.target(24)], currentMode: state.mode))])
     }
 
     @Test func findsAirConditioner() async throws {

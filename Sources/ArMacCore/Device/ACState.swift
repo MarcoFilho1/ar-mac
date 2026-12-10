@@ -25,22 +25,19 @@ public enum ACMode: String, CaseIterable, Sendable, Codable {
 public enum FanSetting: Hashable, Sendable, Codable {
     case level(Int)
     case auto
-    case natural
 
     public var title: String {
         switch self {
         case .level(let n): return "Nível \(n)"
         case .auto: return "Automática"
-        case .natural: return "Natural"
         }
     }
 
-    /// Leitura provisória (a Task 5 confirma no aparelho): NATURE vence AUTO; nível só com `windStep`.
+    /// Confirmado no aparelho: com `windStep` é nível; sem ele (AUTO + NATURE) é automática.
     public static func from(airFlow: JSONValue?) -> FanSetting? {
         guard let airFlow else { return nil }
-        if airFlow["windStrengthDetail"]?.string == "NATURE" { return .natural }
-        if airFlow["windStrength"]?.string == "AUTO" { return .auto }
         if let step = airFlow["windStep"]?.int { return .level(step) }
+        if airFlow["windStrength"]?.string == "AUTO" { return .auto }
         return nil
     }
 
@@ -48,7 +45,6 @@ public enum FanSetting: Hashable, Sendable, Codable {
         switch self {
         case .level(let n): return ["airFlow": ["windStep": .number(Double(n))]]
         case .auto: return ["airFlow": ["windStrength": .string("AUTO")]]
-        case .natural: return ["airFlow": ["windStrengthDetail": .string("NATURE")]]
         }
     }
 }
@@ -64,7 +60,6 @@ public struct ACState: Equatable, Sendable {
     public var light: Bool?
     public var startAt: HourMinute?
     public var stopAt: HourMinute?
-    public var sleepSet: Bool
     public var hasError: Bool
 
     public init(state: JSONValue) {
@@ -78,7 +73,6 @@ public struct ACState: Equatable, Sendable {
         let timer = state["timer"]
         startAt = Self.hourMinute(timer, flag: "absoluteStartTimer", hour: "absoluteHourToStart", minute: "absoluteMinuteToStart")
         stopAt = Self.hourMinute(timer, flag: "absoluteStopTimer", hour: "absoluteHourToStop", minute: "absoluteMinuteToStop")
-        sleepSet = state["sleepTimer"]?["relativeStopTimer"]?.string == "SET"
         hasError = state["runState"]?["currentState"]?.string == "ERROR"
     }
 

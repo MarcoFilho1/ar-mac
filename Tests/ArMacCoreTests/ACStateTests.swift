@@ -17,7 +17,6 @@ func loadFixture(_ name: String) throws -> JSONValue {
     #expect(s.light == true)
     #expect(s.stopAt == nil)
     #expect(s.startAt == nil)
-    #expect(s.sleepSet == false)
     #expect(s.hasError == false)
     #expect(s.fan == .level(5))
 }
@@ -29,6 +28,8 @@ func loadFixture(_ name: String) throws -> JSONValue {
 @Test func fanReading() {
     #expect(FanSetting.from(airFlow: .object(["windStep": .number(3)])) == .level(3))
     #expect(FanSetting.from(airFlow: .object(["windStrength": .string("AUTO")])) == .auto)
+    #expect(FanSetting.from(airFlow: .object(["windStrength": .string("AUTO"), "windStrengthDetail": .string("NATURE")])) == .auto)
+    #expect(FanSetting.from(airFlow: .object(["windStep": .number(4), "windStrength": .string("HIGH")])) == .level(4))
     #expect(FanSetting.from(airFlow: nil) == nil)
     #expect(FanSetting.level(3).title == "Nível 3")
 }
