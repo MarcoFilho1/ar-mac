@@ -44,10 +44,10 @@ open --env ARMAC_DEMO=1 build/ar-mac.app
 
 ## Linha de comando
 
-A ferramenta `armac-cli` lê o estado do ar. Ela lê o token do item `lg-thinq-pat` do Keychain. Se o item não existir, copie o token e crie o item com este comando (o token vem da área de transferência e não aparece na tela):
+A ferramenta `armac-cli` lê o estado do ar. Ela lê o token do item `lg-thinq-pat` do Keychain. Se o item não existir, crie o item com este comando. Com `-w` como a última opção, o `security` pede o token duas vezes sem mostrar o que você digita ou cola:
 
 ```
-security add-generic-password -s lg-thinq-pat -a "$USER" -w "$(pbpaste)"
+security add-generic-password -s lg-thinq-pat -a "$USER" -w
 ```
 
 Depois execute:
