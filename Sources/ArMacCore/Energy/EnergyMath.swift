@@ -44,10 +44,13 @@ public enum EnergyMath {
             return MonthUsage(year: i / 12, month: i % 12 + 1, wh: byMonth[i] ?? 0)
         }
 
-        let monthDays = byDay.filter {
+        let monthEntries = byDay.filter {
             let c = calendar.dateComponents([.year, .month], from: $0.key)
             return c.year == year && c.month == month && $0.value > 0 && $0.key <= todayStart
-        }.map(\.value)
+        }
+        // Hoje ainda não acabou: só entra na média se for o único dia com consumo.
+        let finished = monthEntries.filter { $0.key < todayStart }
+        let monthDays = (finished.isEmpty ? monthEntries : finished).map(\.value)
         var projection: Int?
         if !monthDays.isEmpty, let range = calendar.range(of: .day, in: .month, for: todayStart) {
             let avg = Double(monthDays.reduce(0, +)) / Double(monthDays.count)

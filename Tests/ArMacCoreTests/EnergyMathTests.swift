@@ -21,7 +21,8 @@ private func day(_ y: Int, _ m: Int, _ d: Int) -> Date {
     #expect(s.todayWh == 956)
     #expect(s.yesterdayWh == 806)
     #expect(s.monthWh == 1762)
-    #expect(s.projectionWh == 27311)
+    // Hoje (dia 10) ainda não acabou: a projeção usa só o dia 9 (806 × 31).
+    #expect(s.projectionWh == 24986)
     #expect(s.firstDataDay == day(2026, 12, 9))
     #expect(s.days.count == 8)
     #expect(s.days.first?.day == day(2026, 12, 3))
@@ -69,4 +70,22 @@ private func day(_ y: Int, _ m: Int, _ d: Int) -> Date {
 @Test func formatsKWh() {
     #expect(EnergyMath.formatKWh(956) == "0,96 kWh")
     #expect(EnergyMath.formatKWh(1762) == "1,76 kWh")
+}
+
+@Test func projectionIgnoresUnfinishedToday() {
+    // Mesma média do caso real (dias 9 e 10: 881 Wh × 31 = 27311), vista no dia 11 com o dia pela metade.
+    let s = EnergyMath.summarize(
+        daily: [DayUsage(day: day(2026, 12, 9), wh: 806), DayUsage(day: day(2026, 12, 10), wh: 956),
+                DayUsage(day: day(2026, 12, 11), wh: 120)],
+        monthly: [MonthUsage(year: 2026, month: 12, wh: 1882)],
+        today: day(2026, 12, 11), calendar: cal)
+    #expect(s.projectionWh == 27311)
+}
+
+@Test func projectionUsesTodayWhenItIsTheOnlyDay() {
+    let s = EnergyMath.summarize(
+        daily: [DayUsage(day: day(2026, 12, 10), wh: 956)],
+        monthly: [MonthUsage(year: 2026, month: 12, wh: 956)],
+        today: day(2026, 12, 10), calendar: cal)
+    #expect(s.projectionWh == 956 * 31)
 }
