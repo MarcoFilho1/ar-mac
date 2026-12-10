@@ -31,11 +31,10 @@ fi
 echo "Copiando para $DEST"
 rm -rf "$TMP"
 ditto build/ar-mac.app "$TMP"
+codesign --verify --deep --strict "$TMP"
+echo "Assinatura ok"
 rm -rf "$DEST"
 mv "$TMP" "$DEST"
-
-codesign --verify --deep --strict "$DEST"
-echo "Assinatura ok"
 
 if [[ "${ARMAC_SEM_ABRIR:-}" == "1" ]]; then
   echo "Instalado (sem abrir): $DEST"
