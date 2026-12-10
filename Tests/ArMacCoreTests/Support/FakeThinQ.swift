@@ -17,6 +17,15 @@ final class FakeThinQ: ThinQAPI, @unchecked Sendable {
 
     var deviceList: JSONValue = .array([])
     var stateValue: JSONValue = .object([:])
+    private var _stateCalls = 0
+    private var _stateError: ThinQError?
+    /// Quantas vezes `state` foi chamado.
+    var stateCalls: Int { lock.withLock { _stateCalls } }
+    /// Se definido, `state` lança este erro.
+    var stateError: ThinQError? {
+        get { lock.withLock { _stateError } }
+        set { lock.withLock { _stateError = newValue } }
+    }
 
     /// `controlResults`: um resultado por chamada de `control`; acabando a lista, sucesso.
     init(controlResults: [Result<Void, ThinQError>] = []) {
@@ -32,7 +41,11 @@ final class FakeThinQ: ThinQAPI, @unchecked Sendable {
 
     func devices() async throws -> JSONValue { deviceList }
     func profile(_ id: String) async throws -> JSONValue { .null }
-    func state(_ id: String) async throws -> JSONValue { stateValue }
+    func state(_ id: String) async throws -> JSONValue {
+        let error: ThinQError? = lock.withLock { _stateCalls += 1; return _stateError }
+        if let error { throw error }
+        return stateValue
+    }
     func energyProfile(_ id: String) async throws -> JSONValue { .null }
     func energyUsage(_ id: String, period: EnergyPeriod, start: String, end: String) async throws -> JSONValue {
         lock.withLock {
