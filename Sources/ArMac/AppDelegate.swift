@@ -2,6 +2,14 @@ import AppKit
 import ArMacCore
 import os
 
+private extension NSMenu {
+    func addItem(submenu: NSMenu, title: String) {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        addItem(item)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let log = Logger(subsystem: "dev.marcofilho.armac", category: "app")
     private var model: AppModel?
@@ -25,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         #endif
+        NSApp.mainMenu = Self.makeMainMenu()
         let window = MainWindowController(model: model)
         self.window = window
         let menu = StatusMenu(model: model, openWindow: { [weak window] section in
@@ -40,6 +49,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Primeira abertura sem token (ou token recusado): a janela pede o token.
             if model.needsToken { window.show(.settings) }
         }
+    }
+
+    /// Saindo durante o resfriamento rápido: devolve o alvo e a ventilação de antes (até 2 s).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard let model, model.quickCool != nil else { return .terminateNow }
+            Task { @MainActor in
+                await model.finishQuickCoolBeforeQuit()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+    }
+
+    /// Menu principal mínimo. O app não tem Dock nem barra de menus (LSUIElement), mas os
+    /// atalhos de edição (⌘V para colar o token, ⌘C, ⌘X, ⌘A, ⌘Z) e o ⌘W só funcionam com ele.
+    @MainActor
+    private static func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+
+        let app = NSMenu(title: "ar-mac")
+        app.addItem(withTitle: "Sair do ar-mac", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        main.addItem(submenu: app, title: "ar-mac")
+
+        let edit = NSMenu(title: "Editar")
+        edit.addItem(withTitle: "Desfazer", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Refazer", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Recortar", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copiar", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Colar", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Selecionar tudo", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        main.addItem(submenu: edit, title: "Editar")
+
+        let window = NSMenu(title: "Janela")
+        window.addItem(withTitle: "Fechar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        main.addItem(submenu: window, title: "Janela")
+        return main
     }
 
     @MainActor
