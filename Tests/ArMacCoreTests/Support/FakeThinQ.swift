@@ -9,6 +9,12 @@ final class FakeThinQ: ThinQAPI, @unchecked Sendable {
     private var _controlResults: [Result<Void, ThinQError>]
     private var _holdFirstControl = false
 
+    struct EnergyQuery: Equatable { let period: EnergyPeriod; let start: String; let end: String }
+    private var _energyQueries: [EnergyQuery] = []
+    /// Resposta programada de `energyUsage` por período.
+    var energyResponses: [EnergyPeriod: JSONValue] = [:]
+    var energyQueries: [EnergyQuery] { lock.withLock { _energyQueries } }
+
     var deviceList: JSONValue = .array([])
     var stateValue: JSONValue = .object([:])
 
@@ -28,7 +34,12 @@ final class FakeThinQ: ThinQAPI, @unchecked Sendable {
     func profile(_ id: String) async throws -> JSONValue { .null }
     func state(_ id: String) async throws -> JSONValue { stateValue }
     func energyProfile(_ id: String) async throws -> JSONValue { .null }
-    func energyUsage(_ id: String, period: EnergyPeriod, start: String, end: String) async throws -> JSONValue { .null }
+    func energyUsage(_ id: String, period: EnergyPeriod, start: String, end: String) async throws -> JSONValue {
+        lock.withLock {
+            _energyQueries.append(EnergyQuery(period: period, start: start, end: end))
+            return energyResponses[period] ?? .null
+        }
+    }
 
     func control(_ id: String, _ payload: ControlPayload) async throws {
         let (index, hold): (Int, Bool) = lock.withLock {
