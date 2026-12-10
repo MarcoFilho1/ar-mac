@@ -4,6 +4,19 @@ import Observation
 /// Estado da tela: lê o aparelho de tempos em tempos, manda comandos e mostra erros.
 @MainActor @Observable
 public final class AppModel {
+    /// Tentativa de salvar um token novo (sobrevive à troca de tela da janela).
+    public enum TokenAttempt: Equatable, Sendable {
+        case idle, checking, rejected, keychainFailed
+
+        public var message: String? {
+            switch self {
+            case .idle, .checking: return nil
+            case .rejected: return "A LG recusou este token."
+            case .keychainFailed: return "Não deu para salvar o token no Keychain."
+            }
+        }
+    }
+
     public enum Connection: Equatable {
         case connecting
         case ok(lastRead: Date)
@@ -23,7 +36,12 @@ public final class AppModel {
     public private(set) var energy: EnergySummary?
     public private(set) var presets: [Preset]
     public private(set) var settings: AppSettings
-    public private(set) var connection: Connection = .connecting
+    public private(set) var connection: Connection = .connecting {
+        didSet { if connection == .invalidToken { needsToken = true } }
+    }
+    /// Falta um token aceito: a janela mostra a tela do token até uma tentativa dar certo.
+    public private(set) var needsToken = false
+    public private(set) var tokenAttempt: TokenAttempt = .idle
     public private(set) var banner: String?
     public private(set) var deviceAlias = ""
     public private(set) var deviceModel = ""
@@ -107,15 +125,26 @@ public final class AppModel {
         startEnergyLoop()
     }
 
-    public func saveToken(_ token: String) async {
+    /// Grava o token e conecta; o resultado também fica em `tokenAttempt`.
+    @discardableResult
+    public func saveToken(_ token: String) async -> TokenAttempt {
+        tokenAttempt = .checking
         do {
             try tokenStore.save(token)
         } catch {
-            showBanner("Não deu para salvar o token.")
-            return
+            tokenAttempt = .keychainFailed
+            showBanner(TokenAttempt.keychainFailed.message ?? "")
+            return tokenAttempt
         }
         api = nil
         await start()
+        if connection == .invalidToken {
+            tokenAttempt = .rejected
+        } else {
+            tokenAttempt = .idle
+            needsToken = false
+        }
+        return tokenAttempt
     }
 
     /// Menu ou janela abertos: consulta a cada 5 s; os dois fechados: a cada 30 s.

@@ -455,3 +455,50 @@ private struct Harness {
     await h.waitUntil { h.fake.stateCalls == 3 }
     #expect(h.fake.stateCalls == 3)
 }
+
+/// Keychain que recusa gravar.
+private struct FailingKeychain: KeychainBackend {
+    func read(service: String) -> String? { nil }
+    func write(service: String, value: String) throws { throw KeychainError(status: -25293) }
+}
+
+@MainActor @Test func rejectedTokenKeepsOnboardingWithError() async {
+    let h = Harness()
+    h.fake.devicesError = .api(code: "1103", message: "INVALID_TOKEN")
+    let result = await h.model.saveToken("token-ruim")
+    #expect(result == .rejected)
+    #expect(h.model.tokenAttempt == .rejected)
+    #expect(h.model.needsToken)
+    #expect(h.model.connection == .invalidToken)
+    #expect(h.model.tokenAttempt.message == "A LG recusou este token.")
+}
+
+@MainActor @Test func keychainFailureIsReported() async {
+    let suite = "armac-test-\(UUID().uuidString)"
+    let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                         tokenStore: TokenStore(backend: FailingKeychain()),
+                         settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite)!),
+                         presetStore: PresetStore(fileURL: FileManager.default.temporaryDirectory
+                            .appendingPathComponent(suite).appendingPathComponent("p.json")),
+                         calendar: fortaleza)
+    await model.start()
+    #expect(model.needsToken)
+    let result = await model.saveToken("qualquer")
+    #expect(result == .keychainFailed)
+    #expect(model.tokenAttempt.message == "Não deu para salvar o token no Keychain.")
+    #expect(model.needsToken)
+}
+
+@MainActor @Test func acceptedTokenLeavesOnboarding() async {
+    let h = Harness()
+    h.fake.devicesError = .api(code: "1103", message: "INVALID_TOKEN")
+    await h.model.start()
+    #expect(h.model.needsToken)
+    h.fake.devicesError = nil
+    let result = await h.model.saveToken("token-bom")
+    #expect(result == .idle)
+    #expect(h.model.tokenAttempt == .idle)
+    #expect(h.model.tokenAttempt.message == nil)
+    #expect(!h.model.needsToken)
+    #expect(h.model.connection == .ok(lastRead: date(14, 0)))
+}

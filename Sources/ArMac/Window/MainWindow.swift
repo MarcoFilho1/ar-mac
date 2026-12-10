@@ -83,7 +83,7 @@ struct MainWindowView: View {
 
     var body: some View {
         Group {
-            if model.connection == .invalidToken {
+            if model.needsToken {
                 TokenOnboardingView(model: model)
             } else {
                 NavigationSplitView {

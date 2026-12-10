@@ -5,15 +5,9 @@ import SwiftUI
 struct TokenOnboardingView: View {
     let model: AppModel
     @State private var token = ""
-    @State private var connecting = false
-    @State private var tried = false
-
-    /// Erro curto depois de tentar: token recusado pela LG ou não gravado no Keychain.
-    private var errorText: String? {
-        guard tried, !connecting else { return nil }
-        if model.connection == .invalidToken { return "A LG recusou este token. Confira e tente de novo." }
-        return model.banner
-    }
+    /// O estado da tentativa fica no modelo: a janela pode recriar esta view no meio da conexão.
+    private var connecting: Bool { model.tokenAttempt == .checking }
+    private var errorText: String? { model.tokenAttempt.message }
 
     private var canConnect: Bool { !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !connecting }
 
@@ -77,12 +71,8 @@ struct TokenOnboardingView: View {
     private func connect() {
         guard canConnect else { return }
         let value = token
-        connecting = true
         Task {
-            await model.saveToken(value)
-            connecting = false
-            tried = true
-            if model.connection != .invalidToken { token = "" }
+            if await model.saveToken(value) == .idle { token = "" }
         }
     }
 }

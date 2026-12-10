@@ -6,12 +6,15 @@ import SwiftUI
 struct SettingsView: View {
     let model: AppModel
     @State private var tariffText = ""
+    /// O usuário já mexeu no campo: só então valida e grava.
+    @State private var tariffEdited = false
     @State private var changingToken = false
     @State private var newToken = ""
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var launchError: String?
 
     private var tariffValid: Bool { AppSettings.parseTariff(tariffText) != nil }
+    private var showTariffError: Bool { tariffEdited && !tariffValid }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -87,22 +90,23 @@ struct SettingsView: View {
             LabeledContent("Tarifa por kWh (com impostos)") {
                 HStack(spacing: 6) {
                     Text("R$").foregroundStyle(.secondary)
-                    TextField("Tarifa", text: $tariffText)
+                    TextField("Tarifa", text: Binding(get: { tariffText }, set: { text in
+                        // Só a digitação grava; preencher o campo ao abrir não.
+                        tariffText = text
+                        tariffEdited = true
+                        if tariffValid { model.setTariff(text: text) }
+                    }), prompt: Text("0,95"))
                         .textFieldStyle(.roundedBorder)
                         .labelsHidden()
                         .multilineTextAlignment(.trailing)
                         .frame(width: 80)
-                        .onChange(of: tariffText) {
-                            // Valor válido recalcula os R$ na hora; inválido só mostra o erro.
-                            if tariffValid { model.setTariff(text: tariffText) }
-                        }
                 }
             }
         } header: {
             Text("Conta de luz")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                if !tariffValid {
+                if showTariffError {
                     Text("Tarifa inválida. Use um número maior que zero, como 0,95.")
                         .foregroundStyle(.red)
                 }

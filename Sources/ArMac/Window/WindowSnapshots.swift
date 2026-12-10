@@ -21,7 +21,10 @@ enum WindowSnapshots {
                 ("editor-preset", AnyView(PresetEditor(preset: model.presets[0], isNew: false,
                                                        onSave: { _ in }, onDelete: {})
                     .frame(width: MainWindowController.size.width, height: MainWindowController.size.height)))]
-            for (name, view) in pages {
+            let rejected = await rejectedModel()
+            let allPages = pages + [("onboarding-recusado", AnyView(TokenOnboardingView(model: rejected)
+                .frame(width: MainWindowController.size.width, height: MainWindowController.size.height)))]
+            for (name, view) in allPages {
                 for (suffix, appearance) in [("claro", NSAppearance.Name.aqua), ("escuro", .darkAqua)] {
                     let url = folder.appendingPathComponent("\(name)-\(suffix).png")
                     await render(view, appearance: appearance, to: url)
@@ -30,6 +33,37 @@ enum WindowSnapshots {
             }
             exit(0)
         }
+    }
+
+    /// Modelo cuja LG recusa qualquer token: mostra o erro da tela do token.
+    private static func rejectedModel() async -> AppModel {
+        let suite = "dev.marcofilho.armac.snapshot"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ar-mac-snapshot")
+        let model = AppModel(api: RejectingThinQ(), clock: ContinuousClock(), now: Date.init,
+                             tokenStore: TokenStore(backend: ScratchKeychain()),
+                             settingsStore: SettingsStore(defaults: UserDefaults(suiteName: suite) ?? .standard),
+                             presetStore: PresetStore(fileURL: dir.appendingPathComponent("presets.json")))
+        await model.saveToken("token-de-exemplo")
+        return model
+    }
+
+    private struct RejectingThinQ: ThinQAPI {
+        private var error: ThinQError { .api(code: "1103", message: "INVALID_TOKEN") }
+        func devices() async throws -> JSONValue { throw error }
+        func profile(_ id: String) async throws -> JSONValue { throw error }
+        func state(_ id: String) async throws -> JSONValue { throw error }
+        func control(_ id: String, _ payload: ControlPayload) async throws { throw error }
+        func energyProfile(_ id: String) async throws -> JSONValue { throw error }
+        func energyUsage(_ id: String, period: EnergyPeriod, start: String, end: String) async throws -> JSONValue {
+            throw error
+        }
+    }
+
+    /// Não toca no Keychain real.
+    private final class ScratchKeychain: KeychainBackend, @unchecked Sendable {
+        private var items: [String: String] = [:]
+        func read(service: String) -> String? { items[service] }
+        func write(service: String, value: String) throws { items[service] = value }
     }
 
     /// Abre a janela fora da área visível e captura só ela com `screencapture -l` (sem sombra).

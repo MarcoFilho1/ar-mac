@@ -6,6 +6,7 @@ struct PresetsView: View {
     let model: AppModel
     @State private var editing: Preset?
     @State private var isNew = false
+    @State private var deleting: Preset?
 
     var body: some View {
         SectionScroll {
@@ -23,6 +24,14 @@ struct PresetsView: View {
                     row(preset)
                 }
             }
+        }
+        .confirmationDialog("Apagar o preset \"\(deleting?.name ?? "")\"?",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            presenting: deleting) { preset in
+            Button("Apagar", role: .destructive) { model.deletePreset(id: preset.id) }
+            Button("Cancelar", role: .cancel) {}
+        } message: { _ in
+            Text("Ele sai da janela e do menu da barra.")
         }
         .sheet(item: $editing) { preset in
             PresetEditor(preset: preset, isNew: isNew,
@@ -67,7 +76,7 @@ struct PresetsView: View {
         .onTapGesture { edit(preset) }
         .contextMenu {
             Button("Editar…") { edit(preset) }
-            Button("Apagar", role: .destructive) { model.deletePreset(id: preset.id) }
+            Button("Apagar…", role: .destructive) { deleting = preset }
         }
     }
 

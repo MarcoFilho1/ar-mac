@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             await model.start()
             // Primeira abertura sem token (ou token recusado): a janela pede o token.
-            if model.connection == .invalidToken { window.show(.settings) }
+            if model.needsToken { window.show(.settings) }
         }
     }
 
