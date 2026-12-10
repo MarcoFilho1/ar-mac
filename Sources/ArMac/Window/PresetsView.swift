@@ -16,7 +16,7 @@ struct PresetsView: View {
                 } label: {
                     Label("Novo preset", systemImage: "plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
             }
             VStack(spacing: 8) {
                 ForEach(model.presets) { preset in

@@ -63,7 +63,7 @@ struct SettingsView: View {
                             changingToken = false
                             Task { await model.saveToken(token) }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
                         .disabled(newToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }

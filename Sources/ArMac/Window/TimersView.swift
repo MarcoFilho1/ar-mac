@@ -104,7 +104,7 @@ struct TimersView: View {
         }
         .help("Desligar às " + TimerPlanner.stopTime(afterMinutes: minutes, now: now, calendar: .current).label)
         if picked == minutes {
-            button.buttonStyle(.borderedProminent)
+            button.buttonStyle(.bordered).tint(.accentColor)
         } else {
             button.buttonStyle(.bordered)
         }

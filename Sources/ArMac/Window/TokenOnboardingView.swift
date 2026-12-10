@@ -42,7 +42,6 @@ struct TokenOnboardingView: View {
                         Spacer()
                         if connecting { ProgressView().controlSize(.small) }
                         Button("Conectar", action: connect)
-                            .buttonStyle(.borderedProminent)
                             .controlSize(.large)
                             .keyboardShortcut(.defaultAction)
                             .disabled(!canConnect)

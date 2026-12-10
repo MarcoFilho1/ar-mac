@@ -65,7 +65,8 @@ struct PresetEditor: View {
                     onSave(draft.preset)
                     dismiss()
                 }
-                .buttonStyle(.borderedProminent)
+                // Botão padrão nativo (⏎): azul com a janela em foco. `.borderedProminent` não aparece
+                // em janela inativa no modo claro (macOS 26).
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canSave)
             }
