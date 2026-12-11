@@ -21,8 +21,14 @@ final class URLSessionTVSocket: TVSocket, @unchecked Sendable {
         task.resume()
     }
 
+    /// Cancelar o envio fecha o canal (o prazo de conexão depende disso).
     func send(_ text: String) async throws {
-        try await task.send(.string(text))
+        let task = self.task
+        try await withTaskCancellationHandler {
+            try await task.send(.string(text))
+        } onCancel: {
+            task.cancel(with: .goingAway, reason: nil)
+        }
     }
 
     /// Cancelar a espera fecha o canal (o prazo de `deadline` e o `close` do cliente dependem disso).

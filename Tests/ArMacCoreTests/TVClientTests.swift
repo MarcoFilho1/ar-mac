@@ -233,3 +233,16 @@ private func makeClient(_ socket: FakeTVSocket, key: String? = "K1",
     #expect(delegate.matches("mytv.local"))
     #expect(!delegate.matches("other.local"))
 }
+
+// MARK: Fix round 2
+
+@Test func connectTimesOutWhenRegisterSendHangs() async throws {
+    let stuck = FakeTVSocket(reply: tvScript())
+    stuck.hangSend = true
+    let (client, _) = makeClient(stuck, connectTimeout: .milliseconds(150))
+    let start = ContinuousClock.now
+    await #expect(throws: TVError.unreachable) { try await client.connect() }
+    #expect(ContinuousClock.now - start < .seconds(1))
+    #expect(stuck.isClosed)
+    await #expect(throws: TVError.notConnected) { try await client.request("ssap://x/y") }
+}

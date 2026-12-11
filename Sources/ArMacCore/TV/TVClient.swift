@@ -41,7 +41,7 @@ public actor TVClient {
 
     private var socket: TVSocket?
     /// Socket aberto por um `connect` em andamento (para `close` interromper a espera).
-    private var connecting: TVSocket?
+    private var connecting: ConnectingSocket?
     private var pointer: TVSocket?
     private var pointerOpening: Task<TVSocket, Error>?
     private var reader: Task<Void, Never>?
@@ -82,27 +82,27 @@ public actor TVClient {
         close()
         let gen = generation
         guard let url = URL(string: "wss://\(host):\(Self.port)") else { throw TVError.unreachable }
-        let socket: TVSocket
+        // Abrir, enviar o registro e receber a primeira mensagem cabem num só prazo:
+        // com a TV desligada, o envio também pode ficar parado.
+        let box = ConnectingSocket()
+        connecting = box
+        defer { if connecting === box { connecting = nil } }
+        let factory = self.factory
+        let register = registerMessage()
+        let first: String
         do {
-            socket = try await factory.open(url)
+            first = try await deadline(connectTimeout, TVError.unreachable) {
+                let opened = try await factory.open(url)
+                try box.hold(opened)
+                try await opened.send(register)
+                return try await opened.receive()
+            }
         } catch {
+            box.close()
             try checkGeneration(gen, nil)
             throw TVError.unreachable
         }
-        try checkGeneration(gen, socket)
-        connecting = socket
-        defer { if connecting === socket { connecting = nil } }
-
-        let first: String
-        do {
-            try await socket.send(registerMessage())
-            try checkGeneration(gen, socket)
-            first = try await deadline(connectTimeout, TVError.unreachable) { try await socket.receive() }
-        } catch {
-            try checkGeneration(gen, socket)
-            socket.close()
-            throw TVError.unreachable
-        }
+        guard let socket = box.socket else { throw TVError.unreachable }
         try checkGeneration(gen, socket)
         do {
             let key = try await finishRegistration(socket, first: first, generation: gen)
@@ -369,5 +369,35 @@ func deadline<T: Sendable>(_ limit: Duration, _ timeoutError: Error,
         defer { group.cancelAll() }
         guard let result = try await group.next() else { throw timeoutError }
         return result
+    }
+}
+
+/// Guarda o socket aberto dentro do prazo de conexão, para fechar se o prazo vencer
+/// ou se `close()` chegar antes do fim. Depois de fechado, recusa um socket novo.
+final class ConnectingSocket: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: TVSocket?
+    private var closed = false
+
+    var socket: TVSocket? { lock.withLock { held } }
+
+    func hold(_ socket: TVSocket) throws {
+        let refuse: Bool = lock.withLock {
+            if closed { return true }
+            held = socket
+            return false
+        }
+        if refuse {
+            socket.close()
+            throw TVError.notConnected
+        }
+    }
+
+    func close() {
+        let s: TVSocket? = lock.withLock {
+            closed = true
+            return held
+        }
+        s?.close()
     }
 }

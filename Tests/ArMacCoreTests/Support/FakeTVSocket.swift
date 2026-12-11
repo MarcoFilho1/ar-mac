@@ -18,7 +18,14 @@ final class FakeTVSocket: TVSocket, @unchecked Sendable {
     /// Coloca mensagens na fila sem esperar envio.
     func push(_ messages: [String]) { lock.withLock { inbox.append(contentsOf: messages) } }
 
+    /// Faz `send` nunca terminar (até fechar ou cancelar), como TCP sem resposta.
+    var hangSend = false
+
     func send(_ text: String) async throws {
+        while hangSend {
+            if isClosed { throw URLError(.networkConnectionLost) }
+            try await Task.sleep(for: .milliseconds(1))
+        }
         let replies: [String] = try lock.withLock {
             if closed { throw URLError(.networkConnectionLost) }
             _sent.append(text)
