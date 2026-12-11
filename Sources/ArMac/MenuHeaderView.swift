@@ -58,7 +58,7 @@ struct MenuHeaderView: View {
     }
 }
 
-private struct StepButton: View {
+struct StepButton: View {
     let symbol: String
     let label: String
     let action: () -> Void
@@ -144,7 +144,7 @@ struct MenuBlockRow: View {
 }
 
 /// Chave liga/desliga que fica azul mesmo com o menu fora de foco (o `.switch` do sistema fica cinza).
-private struct PowerSwitchStyle: ToggleStyle {
+struct PowerSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             Capsule()

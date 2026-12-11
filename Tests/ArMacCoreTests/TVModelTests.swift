@@ -460,3 +460,52 @@ private struct TVHarness {
     await pairing.value
     #expect(h.model.status == .ready)
 }
+
+@MainActor @Test func setHostSavesAndReconnects() async {
+    let h = TVHarness(host: "192.0.2.10")
+    await h.model.refresh()
+    #expect(h.model.status == .ready)
+    #expect(h.model.setHost(" 192.0.2.20 "))
+    #expect(h.model.host == "192.0.2.20")
+    #expect(h.settings.load().tvHost == "192.0.2.20")
+    #expect(h.model.state == nil)
+    #expect(h.model.status == .connecting)
+    await h.model.refresh()
+    #expect(h.model.status == .ready)
+}
+
+@MainActor @Test func setHostRejectsInvalidText() async {
+    let h = TVHarness(host: "192.0.2.10")
+    #expect(!h.model.setHost("não é ip"))
+    #expect(h.model.host == "192.0.2.10")
+    #expect(h.settings.load().tvHost == "192.0.2.10")
+}
+
+@MainActor @Test func setHostAfterRejectedKeyTriesAgain() async {
+    let h = TVHarness()
+    h.tv.register = "error"
+    await h.model.refresh()
+    #expect(h.model.status == .keyRejected)
+    h.tv.register = "registered"
+    #expect(h.model.setHost("192.0.2.11"))
+    await h.model.refresh()
+    #expect(h.model.status == .ready)
+}
+
+@MainActor @Test func searchNetworkFillsHost() async {
+    let h = TVHarness(host: nil, key: nil, discovered: "192.0.2.30")
+    await h.model.searchNetwork()
+    #expect(h.model.host == "192.0.2.30")
+    #expect(h.settings.load().tvHost == "192.0.2.30")
+    #expect(!h.model.isSearching)
+    // Sem chave: ainda falta parear.
+    await h.model.refresh()
+    #expect(h.model.status == .notSetUp)
+}
+
+@MainActor @Test func searchNetworkWithoutTVShowsBanner() async {
+    let h = TVHarness(host: "192.0.2.10", discovered: nil)
+    await h.model.searchNetwork()
+    #expect(h.model.host == "192.0.2.10")
+    #expect(h.model.banner == "Nenhuma TV encontrada na rede.")
+}

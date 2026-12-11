@@ -2,9 +2,10 @@ import ArMacCore
 import ServiceManagement
 import SwiftUI
 
-/// Ajustes (spec §6.2.4): conta LG, conta de luz e app.
+/// Ajustes (spec §6.2.4): conta LG, TV, conta de luz e app.
 struct SettingsView: View {
     let model: AppModel
+    let tv: TVModel
     @State private var tariffText = ""
     /// O usuário já mexeu no campo: só então valida e grava.
     @State private var tariffEdited = false
@@ -20,11 +21,12 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(title: "Ajustes", subtitle: "Conta LG, conta de luz e o jeito do app.")
+            SectionHeader(title: "Ajustes", subtitle: "Conta LG, TV, conta de luz e o jeito do app.")
                 .padding(.horizontal, 28)
                 .padding(.top, 4)
             Form {
                 accountSection
+                TVSettingsSection(tv: tv)
                 tariffSection
                 appSection
             }
@@ -174,5 +176,90 @@ struct SettingsView: View {
         f.minimumFractionDigits = 2
         f.maximumFractionDigits = 4
         return f.string(from: NSDecimalNumber(decimal: tariff)) ?? ""
+    }
+}
+
+/// Seção "TV" dos Ajustes: endereço, procurar na rede, parear ou esquecer, e o estado.
+private struct TVSettingsSection: View {
+    let tv: TVModel
+    @State private var hostText = ""
+
+    private var hostValid: Bool { TVModel.parseHost(hostText) != nil }
+    private var hostChanged: Bool { hostText.trimmingCharacters(in: .whitespacesAndNewlines) != (tv.host ?? "") }
+    /// Sem pareamento (ou esperando o aviso na TV): mostra "Parear…"; pareada: "Esquecer TV".
+    private var needsPairing: Bool {
+        tv.host == nil || [.notSetUp, .keyRejected, .pairing].contains(tv.status)
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent("Endereço") {
+                HStack(spacing: 8) {
+                    TextField("Endereço", text: $hostText, prompt: Text("192.168.0.10"))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(width: 150)
+                        .onSubmit(saveHost)
+                    if hostChanged && !hostText.isEmpty {
+                        Button("Salvar", action: saveHost)
+                            .disabled(!hostValid)
+                    }
+                }
+            }
+            LabeledContent("Rede") {
+                Button(tv.isSearching ? "Procurando…" : "Procurar na rede") {
+                    Task { await tv.searchNetwork() }
+                }
+                .disabled(tv.isSearching || tv.status == .pairing)
+            }
+            LabeledContent("Pareamento") {
+                if needsPairing {
+                    Button("Parear…") { Task { await tv.pair() } }
+                        .disabled(tv.status == .pairing || tv.isSearching)
+                } else {
+                    Button("Esquecer TV", role: .destructive) { tv.forget() }
+                }
+            }
+            HStack(spacing: 6) {
+                Circle().fill(dotColor).frame(width: 7, height: 7)
+                Text(MenuText.tvStatus(tv.status, isWaking: tv.isWaking, isOn: tv.state?.isOn))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 11))
+        } header: {
+            Text("TV")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                if hostChanged && !hostText.isEmpty && !hostValid {
+                    Text("Endereço inválido. Use o IP da TV, como 192.168.0.10.")
+                        .foregroundStyle(.red)
+                }
+                if let banner = tv.banner {
+                    Text(banner).foregroundStyle(.orange)
+                }
+                if tv.host != nil && !tv.canPowerOn {
+                    Text(TVModel.noMACMessage).foregroundStyle(.secondary)
+                }
+                Text("Ao parear, a TV mostra um aviso. Aceite com o controle da TV.")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.system(size: 11))
+        }
+        .onAppear { hostText = tv.host ?? "" }
+        .onChange(of: tv.host) { hostText = tv.host ?? "" }
+    }
+
+    private func saveHost() {
+        guard hostChanged, tv.setHost(hostText) else { return }
+        hostText = tv.host ?? ""
+    }
+
+    private var dotColor: Color {
+        switch MenuText.tvDot(tv.status, isWaking: tv.isWaking) {
+        case .ok: return .green
+        case .busy: return .yellow
+        case .problem: return .red
+        case .idle: return .gray
+        }
     }
 }

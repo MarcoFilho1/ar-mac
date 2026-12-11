@@ -1,0 +1,258 @@
+import ArMacCore
+import Observation
+import SwiftUI
+
+/// Aba escolhida no menu. Guarda a última em `UserDefaults` ("menuTab").
+@MainActor @Observable
+final class MenuTabState {
+    @ObservationIgnored private let defaults: UserDefaults
+
+    var tab: MenuTab {
+        didSet { defaults.set(tab.rawValue, forKey: MenuTab.defaultsKey) }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        tab = MenuTab(stored: defaults.string(forKey: MenuTab.defaultsKey))
+    }
+}
+
+/// Topo do menu: chave segmentada "Ar do quarto | TV" (trilho cinza, aba escolhida clara com sombra).
+struct MenuTabsView: View {
+    let tabs: MenuTabState
+    @Namespace private var pill
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 0) {
+            segment(.ac, "Ar do quarto")
+            segment(.tv, "TV")
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.08)))
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity)
+    }
+
+    private func segment(_ tab: MenuTab, _ title: String) -> some View {
+        let selected = tabs.tab == tab
+        return Button {
+            withAnimation(.snappy(duration: 0.22)) { tabs.tab = tab }
+        } label: {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color.primary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 26)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(scheme == .dark ? Color.white.opacity(0.22) : Color.white)
+                            .shadow(color: .black.opacity(0.15), radius: 1, y: 1)
+                            .matchedGeometryEffect(id: "pill", in: pill)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+/// Topo da aba TV: "TV" + chave liga/desliga; linha "Volume" com sem som, −, número e +.
+struct TVHeaderView: View {
+    let tv: TVModel
+
+    private var state: TVState? { tv.state }
+    private var ready: Bool { tv.status == .ready }
+    /// Ligada, ou ligando por Wake-on-LAN.
+    private var shownOn: Bool { state?.isOn == true || tv.isWaking }
+    private var controlsEnabled: Bool { ready && state?.isOn == true }
+
+    /// Desligar: com a TV pronta. Ligar: Wake-on-LAN, só com MAC salvo.
+    private var powerEnabled: Bool {
+        if tv.isWaking { return false }
+        if state?.isOn == true { return ready }
+        return tv.canPowerOn && [.ready, .unreachable, .connecting].contains(tv.status)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("TV")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Toggle("TV ligada", isOn: Binding(get: { shownOn }, set: { tv.setPower($0) }))
+                    .toggleStyle(PowerSwitchStyle())
+                    .labelsHidden()
+                    .disabled(!powerEnabled)
+                    .help(tv.canPowerOn ? "" : TVModel.noMACMessage)
+            }
+            .padding(.bottom, 6)
+
+            HStack {
+                Text("Volume")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                volume
+            }
+            .opacity(controlsEnabled ? 1 : 0.4)
+            .disabled(!controlsEnabled)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var volume: some View {
+        let muted = state?.muted ?? false
+        let level = state?.volume
+        return HStack(spacing: 6) {
+            StepButton(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                       label: muted ? "Ativar som" : "Sem som") { tv.setMute(!muted) }
+            StepButton(symbol: "minus", label: "Diminuir volume") { tv.stepVolume(by: -1) }
+                .disabled((level ?? 0) <= 0)
+            Text(MenuText.tvVolume(level))
+                .font(.system(size: 17, weight: .medium))
+                .monospacedDigit()
+                // Os números rolam para cima ou para baixo, como a temperatura do ar.
+                .contentTransition(.numericText(value: Double(level ?? 0)))
+                .animation(.snappy(duration: 0.25), value: level)
+                .frame(minWidth: 46)
+                .accessibilityLabel("Volume \(MenuText.tvVolume(level))")
+            StepButton(symbol: "plus", label: "Aumentar volume") { tv.stepVolume(by: 1) }
+                .disabled((level ?? 100) >= 100)
+        }
+    }
+}
+
+/// Controle da aba TV: círculo com setas e OK no meio; à direita, Voltar, Início, Play/Pausa e Config.
+struct TVRemoteView: View {
+    let tv: TVModel
+    /// A TV não diz se está tocando: o botão alterna, começando por pausar.
+    @State private var nextIsPause = true
+
+    private var enabled: Bool { tv.status == .ready && tv.state?.isOn == true }
+
+    var body: some View {
+        HStack(alignment: .center) {
+            dpad
+            Spacer(minLength: 12)
+            Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                GridRow {
+                    RemoteTile(label: "Voltar") { Text("Voltar") } action: { tv.press(.back) }
+                    RemoteTile(label: "Início") { Text("Início") } action: { tv.press(.home) }
+                }
+                GridRow {
+                    RemoteTile(label: "Play/Pausa") { Image(systemName: "playpause.fill") } action: {
+                        tv.press(nextIsPause ? .pause : .play)
+                        nextIsPause.toggle()
+                    }
+                    RemoteTile(label: "Configurações") { Text("Config.") } action: { tv.press(.menu) }
+                }
+            }
+            .frame(width: 128)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity)
+        .opacity(enabled ? 1 : 0.4)
+        .disabled(!enabled)
+        .animation(.easeInOut(duration: 0.25), value: enabled)
+    }
+
+    private var dpad: some View {
+        ZStack {
+            Circle().fill(Color.primary.opacity(0.07))
+            VStack {
+                ArrowKey(symbol: "chevron.up", label: "Cima") { tv.press(.up) }
+                Spacer()
+                ArrowKey(symbol: "chevron.down", label: "Baixo") { tv.press(.down) }
+            }
+            .padding(.vertical, 4)
+            HStack {
+                ArrowKey(symbol: "chevron.left", label: "Esquerda") { tv.press(.left) }
+                Spacer()
+                ArrowKey(symbol: "chevron.right", label: "Direita") { tv.press(.right) }
+            }
+            .padding(.horizontal, 4)
+            OKKey { tv.press(.enter) }
+        }
+        .frame(width: 112, height: 112)
+    }
+}
+
+/// Seta do círculo: área de clique 30×30, fundo só ao passar o mouse.
+private struct ArrowKey: View {
+    let symbol: String
+    let label: String
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(Color.primary.opacity(hover ? 0.12 : 0)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+    }
+}
+
+/// OK no meio do círculo: disco claro com sombra.
+private struct OKKey: View {
+    let action: () -> Void
+    @State private var hover = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            Text("OK")
+                .font(.system(size: 12, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .background(Circle()
+                    .fill(scheme == .dark ? Color.white.opacity(hover ? 0.3 : 0.22) : Color.white.opacity(hover ? 0.85 : 1))
+                    .shadow(color: .black.opacity(0.2), radius: 1.5, y: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("OK")
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+    }
+}
+
+/// Botão da grade 2×2 ao lado do círculo.
+private struct RemoteTile<Content: View>: View {
+    let label: String
+    @ViewBuilder var content: Content
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            content
+                .font(.system(size: 12))
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(hover ? 0.14 : 0.07)))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+    }
+}

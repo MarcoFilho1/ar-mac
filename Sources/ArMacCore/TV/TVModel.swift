@@ -34,6 +34,8 @@ public final class TVModel {
     public private(set) var banner: String?
     /// Wake-on-LAN enviado; esperando a TV responder.
     public private(set) var isWaking = false
+    /// Procurando a TV na rede (botão dos Ajustes).
+    public private(set) var isSearching = false
     public private(set) var host: String?
     public private(set) var macs: [String]
 
@@ -347,6 +349,52 @@ public final class TVModel {
             status = .unreachable
             showBanner("A TV está fora de alcance. Ligue a TV e tente de novo.")
         }
+    }
+
+    // MARK: - Endereço
+
+    /// Endereço digitado nos Ajustes: IP ou nome, sem espaços nem esquema. `nil` se inválido.
+    public nonisolated static func parseHost(_ text: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-:[]"))
+        guard !t.isEmpty, !t.contains("//"), t.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        return t
+    }
+
+    /// Troca o endereço da TV (a chave e os MACs ficam). Devolve `false` se o texto não é um endereço.
+    @discardableResult
+    public func setHost(_ text: String) -> Bool {
+        guard let new = Self.parseHost(text) else { return false }
+        guard new != host else { return true }
+        useHost(new)
+        return true
+    }
+
+    /// Procura a TV na rede (SSDP) e usa o endereço achado.
+    public func searchNetwork() async {
+        guard !isPairing, !isSearching else { return }
+        isSearching = true
+        defer { isSearching = false }
+        guard let found = await discover() else {
+            showBanner("Nenhuma TV encontrada na rede.")
+            return
+        }
+        if found != host { useHost(found) }
+    }
+
+    /// Descarta a conexão do endereço antigo e conecta no novo (se o menu ou a janela estão abertos).
+    private func useHost(_ new: String) {
+        epoch += 1
+        dropClient()
+        connectTask = nil
+        stepperTask?.cancel()
+        pendingVolume = nil
+        stepperBaseline = nil
+        host = new
+        settingsStore.update { $0.tvHost = new }
+        state = nil
+        status = .connecting
+        if visible { startPolling() }
     }
 
     /// Esquece a TV: fecha a conexão, apaga a chave, o host e os MACs.

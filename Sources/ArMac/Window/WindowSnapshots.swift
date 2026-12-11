@@ -8,14 +8,15 @@ import SwiftUI
 /// não desenha `NavigationSplitView` nem os controles do AppKit (mostra um aviso no lugar).
 @MainActor
 enum WindowSnapshots {
-    static func run(model: AppModel, folder: URL) {
+    static func run(model: AppModel, tv: TVModel, folder: URL) {
         Task {
             await model.start()
+            await tv.refresh()
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let pages: [(String, AnyView)] = WindowSection.ordered.map { section in
                 let nav = WindowNavigation()
                 nav.section = section
-                return (section.rawValue, AnyView(MainWindowView(model: model, navigation: nav)))
+                return (section.rawValue, AnyView(MainWindowView(model: model, tv: tv, navigation: nav)))
             } + [("onboarding", AnyView(TokenOnboardingView(model: model)
                 .frame(width: MainWindowController.size.width, height: MainWindowController.size.height))),
                 ("editor-preset", AnyView(PresetEditor(preset: model.presets[0], isNew: false,
@@ -29,8 +30,10 @@ enum WindowSnapshots {
             swapNav.section = .settings
             let allPages = pages + [("onboarding-recusado", AnyView(TokenOnboardingView(model: rejected)
                 .frame(width: MainWindowController.size.width, height: MainWindowController.size.height))),
-                ("aviso", AnyView(MainWindowView(model: model, navigation: bannerNav))),
-                ("ajustes-token-recusado", AnyView(MainWindowView(model: swapRejected, navigation: swapNav)))]
+                ("aviso", AnyView(MainWindowView(model: model, tv: tv, navigation: bannerNav))),
+                ("ajustes-token-recusado", AnyView(MainWindowView(model: swapRejected, tv: tv, navigation: swapNav))),
+                ("ajustes-tv-sem-tv", AnyView(MainWindowView(model: model, tv: unpairedTV(), navigation: swapNav))),
+                ("menu-tv", AnyView(menuTV(tv)))]
             for (name, view) in allPages {
                 for (suffix, appearance) in [("claro", NSAppearance.Name.aqua), ("escuro", .darkAqua)] {
                     let url = folder.appendingPathComponent("\(name)-\(suffix).png")
@@ -42,6 +45,34 @@ enum WindowSnapshots {
             }
             exit(0)
         }
+    }
+
+    /// Vistas da aba TV do menu empilhadas na largura do menu (o NSMenu real não cabe numa captura).
+    private static func menuTV(_ tv: TVModel) -> some View {
+        let tabs = MenuTabState(defaults: UserDefaults(suiteName: "dev.marcofilho.armac.snapshot-tabs") ?? .standard)
+        tabs.tab = .tv
+        return VStack(spacing: 0) {
+            MenuTabsView(tabs: tabs)
+            TVHeaderView(tv: tv)
+            MenuBlockRow(symbol: "play.fill", title: tv.state?.currentTitle ?? "—", caption: "App",
+                         highlighted: true, enabled: true)
+            MenuBlockRow(symbol: "tv", title: "HDMI 1", caption: "Entrada", highlighted: false, enabled: true)
+            TVRemoteView(tv: tv)
+        }
+        .frame(width: 320)
+        .padding(.vertical, 6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// TV sem pareamento: a seção TV dos Ajustes mostra "Parear…".
+    private static func unpairedTV() -> TVModel {
+        let suite = "dev.marcofilho.armac.snapshot-tv"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        defaults.removePersistentDomain(forName: suite)
+        return TVModel(settings: SettingsStore(defaults: defaults), keyStore: TVKeyStore(backend: ScratchKeychain()),
+                       clock: ContinuousClock(), discover: { nil })
     }
 
     /// Modelo cuja LG recusa qualquer token: mostra o erro da tela do token.

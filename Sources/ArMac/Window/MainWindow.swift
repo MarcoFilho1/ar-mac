@@ -37,14 +37,19 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     static let size = NSSize(width: 860, height: 600)
 
     private let model: AppModel
+    private let tvVisibility: TVVisibility
     private let navigation = WindowNavigation()
     private var window: NSWindow?
 
-    init(model: AppModel) { self.model = model }
+    init(model: AppModel, tvVisibility: TVVisibility) {
+        self.model = model
+        self.tvVisibility = tvVisibility
+    }
 
-    /// Janela aberta: consulta a cada 5 s, como com o menu aberto.
+    /// Janela aberta: consulta a cada 5 s, como com o menu aberto (o ar e a TV).
     func windowWillClose(_ notification: Notification) {
         model.windowVisibility(false)
+        tvVisibility.window = false
     }
 
     func show(_ section: WindowSection) {
@@ -52,12 +57,14 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let window = self.window ?? makeWindow()
         self.window = window
         model.windowVisibility(true)
+        tvVisibility.window = true
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
 
     private func makeWindow() -> NSWindow {
-        let host = NSHostingController(rootView: MainWindowView(model: model, navigation: navigation))
+        let host = NSHostingController(rootView: MainWindowView(model: model, tv: tvVisibility.tv,
+                                                                navigation: navigation))
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.size),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -79,6 +86,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 /// Conteúdo da janela: barra lateral + seção; sem token, a tela de primeira abertura.
 struct MainWindowView: View {
     let model: AppModel
+    let tv: TVModel
     @Bindable var navigation: WindowNavigation
 
     var body: some View {
@@ -108,7 +116,7 @@ struct MainWindowView: View {
         case .energy: EnergyView(model: model, navigation: navigation)
         case .timers: TimersView(model: model)
         case .presets: PresetsView(model: model)
-        case .settings: SettingsView(model: model)
+        case .settings: SettingsView(model: model, tv: tv)
         }
     }
 }
