@@ -73,13 +73,26 @@ public final class URLSessionTVSocketFactory: TVSocketFactory, @unchecked Sendab
 
     /// Mesma sessão (e mesmo delegate de confiança) do WebSocket. A sessão é efêmera e
     /// `data(from:)` entrega os bytes em memória, sem cache em disco.
+    /// Para de ler (e falha) se o corpo passar de `TVClient.maxImageBytes`.
     public func download(_ url: URL) async throws -> Data {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let (data, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else {
+        let (bytes, response) = try await session.bytes(for: request)
+        let limit = TVClient.maxImageBytes
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.expectedContentLength <= Int64(limit) else {
+            bytes.task.cancel()
             throw URLError(.badServerResponse)
         }
+        var data = Data()
+        data.reserveCapacity(max(0, Int(response.expectedContentLength)))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > limit {
+                bytes.task.cancel()
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+        }
+        guard !data.isEmpty else { throw URLError(.zeroByteResource) }
         return data
     }
 }

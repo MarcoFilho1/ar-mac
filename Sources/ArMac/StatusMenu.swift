@@ -374,7 +374,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         tvHeaderItem.view = fullWidth(NSHostingView(rootView: TVHeaderView(tv: tv)))
         tvHintItem.view = fullWidth(NSHostingView(rootView: TVNoMACHint()))
         tvHintItem.isEnabled = false
-        tvScreenItem.view = fullWidth(NSHostingView(rootView: TVScreenThumbnail(tv: tv) { [weak self] in
+        tvScreenItem.view = fullWidth(TVThumbnailHostingView(rootView: TVScreenThumbnail(tv: tv) { [weak self] in
             self?.openTVScreenFromView()
         }))
         configured(tvScreenLineItem, "Ver a tela da TV…", #selector(openTVScreen))

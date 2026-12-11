@@ -319,8 +319,16 @@ final class TVScreenImageCache {
 
 /// Miniatura 16:9 da tela da TV na aba TV do menu. Clique abre a janela na seção TV.
 struct TVScreenThumbnail: View {
-    /// Largura do menu menos as margens das linhas.
-    static let width = MenuHeaderView.width - 28
+    /// Margens: as mesmas dos blocos App e Entrada (14 dos lados), 2 em cima e 6 embaixo.
+    static let sideInset: CGFloat = 14
+    static let verticalInsets: CGFloat = 8
+    static let cornerRadius: CGFloat = 12
+
+    /// Altura da linha para a largura do menu: imagem 16:9 na largura menos as margens.
+    static func rowHeight(forWidth width: CGFloat) -> CGFloat {
+        ((max(width, MenuHeaderView.width) - 2 * sideInset) * 9 / 16).rounded() + verticalInsets
+    }
+
     let tv: TVModel
     let open: () -> Void
     @State private var cache = TVScreenImageCache()
@@ -329,7 +337,7 @@ struct TVScreenThumbnail: View {
     var body: some View {
         Button(action: open) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.85))
+                RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous).fill(Color.black.opacity(0.85))
                 if let image = cache.image(for: tv.screen) {
                     Image(nsImage: image)
                         .resizable()
@@ -347,11 +355,12 @@ struct TVScreenThumbnail: View {
                         .background(Capsule().fill(Color.black.opacity(0.55)))
                 }
             }
-            .frame(width: Self.width, height: Self.width * 9 / 16)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                 .strokeBorder(Color.primary.opacity(hover ? 0.35 : 0.12), lineWidth: 0.5))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Tela da TV")
@@ -359,9 +368,23 @@ struct TVScreenThumbnail: View {
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.12), value: hover)
         .animation(.easeInOut(duration: 0.2), value: tv.screen == nil)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Self.sideInset)
         .padding(.top, 2)
-        .padding(.bottom, 6)
+        .padding(.bottom, Self.verticalInsets - 2)
         .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity)
+    }
+}
+
+/// Vista da miniatura no menu: a altura sempre acompanha a largura (16:9). O menu só estica a largura
+/// das vistas dos itens; sem isto, a altura ficaria a do primeiro cálculo.
+/// O tamanho ideal é o mínimo do menu: a imagem (1280 px) não pode alargar o menu.
+final class TVThumbnailHostingView: NSHostingView<TVScreenThumbnail> {
+    override var fittingSize: NSSize {
+        NSSize(width: MenuHeaderView.width, height: TVScreenThumbnail.rowHeight(forWidth: MenuHeaderView.width))
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let width = max(newSize.width, MenuHeaderView.width)
+        super.setFrameSize(NSSize(width: width, height: TVScreenThumbnail.rowHeight(forWidth: width)))
     }
 }

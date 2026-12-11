@@ -66,7 +66,9 @@ enum WindowSnapshots {
         return VStack(spacing: 0) {
             MenuTabsView(tabs: tabs)
             TVHeaderView(tv: tv)
+            // Mesma altura que a vista do item do menu (16:9 na largura menos as margens).
             TVScreenThumbnail(tv: tv) {}
+                .frame(height: TVScreenThumbnail.rowHeight(forWidth: 320))
             MenuBlockRow(symbol: "play.fill", title: tv.state?.currentTitle ?? "—", caption: "App",
                          highlighted: true, enabled: true)
             MenuBlockRow(symbol: "tv", title: "HDMI 1", caption: "Entrada", highlighted: false, enabled: true)

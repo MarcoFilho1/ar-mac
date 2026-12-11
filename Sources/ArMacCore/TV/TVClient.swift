@@ -321,8 +321,9 @@ public actor TVClient {
         }
         guard Self.isOwnImage(url, host: host) else { throw TVError.command("imageUri de outro host") }
         let factory = self.factory
+        let data: Data
         do {
-            return try await deadline(requestTimeout, TVError.timedOut) { try await factory.download(url) }
+            data = try await deadline(requestTimeout, TVError.timedOut) { try await factory.download(url) }
         } catch let error as TVError {
             throw error
         } catch is CancellationError {
@@ -330,11 +331,16 @@ public actor TVClient {
         } catch {
             throw TVError.command("download da imagem falhou")
         }
+        guard data.count <= Self.maxImageBytes else { throw TVError.command("imagem grande demais") }
+        return data
     }
 
-    /// A imagem precisa vir do próprio host da TV, por HTTP(S).
+    /// Uma imagem da tela tem 50–100 KB; acima disto, recusa.
+    public static let maxImageBytes = 2_000_000
+
+    /// A imagem precisa vir do próprio host da TV, por HTTPS, na porta do SSAP (3001).
     static func isOwnImage(_ url: URL, host: String) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+        guard url.scheme?.lowercased() == "https", url.port == port,
               let imageHost = url.host else { return false }
         return imageHost.caseInsensitiveCompare(host) == .orderedSame
     }

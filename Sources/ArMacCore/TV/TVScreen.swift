@@ -18,8 +18,11 @@ final class TVScreenFeed {
     static let menuSize = (width: 640, height: 360)
     static let windowSize = (width: 1280, height: 720)
     static let menuInterval: Duration = .seconds(1)
-    /// Depois de uma falha, espera isto antes de tentar de novo (app que bloqueia a captura responde na hora).
+    /// Na janela, o mais rápido que a TV responder, mas com um respiro mínimo entre capturas.
+    static let windowInterval: Duration = .milliseconds(300)
+    /// Falha de conexão (socket caído, sem resposta): espera isto e tenta de novo, sem contar como tela bloqueada.
     static let retryInterval: Duration = .seconds(1)
+    nonisolated static let maxBackoff: Duration = .seconds(5)
     /// Falhas seguidas até mostrar "Tela indisponível".
     static let failureLimit = 3
 
@@ -50,6 +53,12 @@ final class TVScreenFeed {
     }
 
     private var shouldRun: Bool { !places.isEmpty && canRun() }
+
+    /// Espera depois da n-ésima recusa seguida da TV (app que bloqueia a captura): 1, 2, 4 e no máximo 5 s.
+    nonisolated static func backoff(failures: Int) -> Duration {
+        let seconds = 1 << min(max(failures - 1, 0), 3)
+        return min(.seconds(seconds), maxBackoff)
+    }
 
     func watch(_ place: TVScreenPlace, _ on: Bool) {
         let changed = on ? places.insert(place).inserted : places.remove(place) != nil
@@ -91,9 +100,14 @@ final class TVScreenFeed {
                     updatedAt = Date()
                     failures = 0
                 }
-                if !places.contains(.window) { wait = Self.menuInterval - elapsed() }
-            } catch {
+                let interval = places.contains(.window) ? Self.windowInterval : Self.menuInterval
+                wait = interval - elapsed()
+            } catch TVError.command {
+                // A TV recusou a captura: conta para "Tela indisponível" e espera cada vez mais.
                 failures += 1
+                wait = Self.backoff(failures: failures)
+            } catch {
+                // Conexão caída ou sem resposta: a consulta de 5 s reconecta; não é tela bloqueada.
                 wait = Self.retryInterval
             }
             guard shouldRun else { return }

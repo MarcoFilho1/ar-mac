@@ -40,7 +40,7 @@ struct TVView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onKeyPress(phases: .down) { press in handle(press) }
+        .onKeyPress(phases: [.down, .repeat]) { press in handle(press) }
         .onAppear { focused = true }
     }
 
@@ -240,6 +240,13 @@ struct TVView: View {
         // Atalhos com ⌘, ⌃ ou ⌥ (⌘W, ⌘Q…) seguem para o app.
         guard press.modifiers.isDisjoint(with: [.command, .control, .option]), tv.controlsEnabled,
               let action = TVKeyMap.action(for: press.key.character) else { return .ignored }
+        // Tecla segurada: repete só as setas e o volume (OK, Voltar, Início e Play/Pausa uma vez por toque).
+        if press.phase == .repeat {
+            switch action {
+            case .button(.up), .button(.down), .button(.left), .button(.right), .volume: break
+            default: return .handled
+            }
+        }
         switch action {
         case .button(let button): tv.press(button)
         case .playPause: tv.playPause()

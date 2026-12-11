@@ -43,6 +43,28 @@ private func shotReply(_ id: String, host: String = "192.0.2.10") -> String {
     #expect(factory.downloaded.isEmpty)
 }
 
+@Test func imageMustBeHTTPSOnTVHostAndPort() {
+    let host = "192.0.2.10"
+    #expect(TVClient.isOwnImage(URL(string: "https://192.0.2.10:3001/resources/a/capture.jpg")!, host: host))
+    #expect(TVClient.isOwnImage(URL(string: "https://LGTV.local:3001/resources/a/capture.jpg")!, host: "lgtv.local"))
+    #expect(!TVClient.isOwnImage(URL(string: "http://192.0.2.10:3001/resources/a/capture.jpg")!, host: host))
+    #expect(!TVClient.isOwnImage(URL(string: "https://192.0.2.10:8080/resources/a/capture.jpg")!, host: host))
+    #expect(!TVClient.isOwnImage(URL(string: "https://192.0.2.10/resources/a/capture.jpg")!, host: host))
+    #expect(!TVClient.isOwnImage(URL(string: "https://198.51.100.7:3001/resources/a/capture.jpg")!, host: host))
+}
+
+@Test func captureRejectsHugeImage() async throws {
+    let socket = FakeTVSocket(reply: tvScript { id, uri, _ in
+        uri == shotURI ? [shotReply(id)] : []
+    })
+    let factory = FakeTVSocketFactory(main: socket)
+    factory.image = { _ in Data(count: TVClient.maxImageBytes + 1) }
+    let client = TVClient(host: "192.0.2.10", clientKey: "K1", factory: factory,
+                          connectTimeout: .seconds(1), requestTimeout: .seconds(1))
+    _ = try await client.connect()
+    await #expect(throws: TVError.self) { try await client.capture(width: 640, height: 360) }
+}
+
 @Test func captureWithoutImageUriFails() async throws {
     let socket = FakeTVSocket(reply: tvScript { id, uri, _ in
         uri == shotURI ? [tvResponse(id, ["returnValue": .bool(true)])] : []
@@ -181,7 +203,10 @@ private struct ScreenHarness {
     let h = ScreenHarness()
     await h.model.refresh()
     h.model.watchScreen(.window, true)
-    // Sem esperar o relógio: a próxima captura sai assim que a anterior volta.
+    // Na janela, a espera mínima é de 0,3 s entre capturas.
+    await h.waitUntil { h.tv.shots == 1 }
+    await h.advance(.milliseconds(300))
+    await h.advance(.milliseconds(300))
     await h.waitUntil { h.tv.shots >= 3 }
     #expect(h.tv.shots >= 3)
     #expect(h.tv.lastSize?.0 == 1280 && h.tv.lastSize?.1 == 720)
@@ -236,7 +261,11 @@ private struct ScreenHarness {
     #expect(h.tv.shots == 1)
     h.tv.holdShots = false
     h.tv.release()
+    // Depois da captura segura, uma por vez com a espera mínima da janela.
+    await h.advance(.milliseconds(300))
+    await h.advance(.milliseconds(300))
     await h.waitUntil { h.tv.shots >= 3 }
+    #expect(h.tv.shots >= 3)
     h.model.watchScreen(.menu, false)
     h.model.watchScreen(.window, false)
     await h.waitUntil { !h.model.isCapturingScreen }
@@ -249,23 +278,26 @@ private struct ScreenHarness {
     h.model.watchScreen(.window, true)
     await h.waitUntil { h.model.screen != nil }
     h.tv.failShots = true
-    // Primeira falha: o laço espera 1 s antes de tentar de novo (dorme no relógio).
-    await h.waitUntil { h.clock.sleeperCount >= 2 }
+    // Primeira falha, depois da espera mínima da janela; o laço espera 1 s antes de tentar de novo.
+    await h.advance(.milliseconds(300))
     let image = h.model.screen
     #expect(image != nil)
     #expect(!h.model.screenUnavailable)
-    // Segunda falha: mantém a imagem e ainda não avisa.
+    // Segunda falha (depois de 1 s): mantém a imagem e ainda não avisa.
     await h.advance(.seconds(1))
     #expect(!h.model.screenUnavailable)
     #expect(h.model.screen == image)
-    // Terceira falha seguida: avisa, e a imagem continua.
+    // A espera dobra: 2 s até a terceira falha seguida, que avisa; a imagem continua.
+    let shots = h.tv.shots
+    await h.advance(.seconds(1))
+    #expect(h.tv.shots == shots)
     await h.advance(.seconds(1))
     #expect(h.model.screenUnavailable)
     #expect(h.model.screen == image)
     #expect(TVModel.screenUnavailableMessage == "Tela indisponível")
-    // Voltou: some o aviso.
+    // Voltou: some o aviso (depois de 4 s de espera).
     h.tv.failShots = false
-    await h.advance(.seconds(1))
+    await h.advance(.seconds(4))
     await h.waitUntil { !h.model.screenUnavailable }
     #expect(!h.model.screenUnavailable)
     h.model.watchScreen(.window, false)
@@ -325,4 +357,37 @@ private struct ScreenHarness {
     #expect(TVKeyMap.action(for: "-") == .volume(-1))
     #expect(TVKeyMap.action(for: "x") == nil)
     #expect(TVKeyMap.action(for: "a") == nil)
+}
+
+@Test func screenBackoffGrowsUpToFiveSeconds() {
+    #expect(TVScreenFeed.backoff(failures: 1) == .seconds(1))
+    #expect(TVScreenFeed.backoff(failures: 2) == .seconds(2))
+    #expect(TVScreenFeed.backoff(failures: 3) == .seconds(4))
+    #expect(TVScreenFeed.backoff(failures: 4) == .seconds(5))
+    #expect(TVScreenFeed.backoff(failures: 30) == .seconds(5))
+}
+
+@MainActor @Test func connectionErrorsDoNotCountAsBlockedScreen() async {
+    let h = ScreenHarness()
+    await h.model.refresh()
+    h.model.watchScreen(.window, true)
+    await h.waitUntil { h.model.screen != nil }
+    // O socket cai: as capturas falham sem ser erro da TV.
+    h.tv.socket.close()
+    for _ in 0..<4 { await h.advance(.seconds(1)) }
+    #expect(!h.model.screenUnavailable)
+    h.model.watchScreen(.window, false)
+}
+
+@MainActor @Test func windowWaitsAtLeast300ms() async {
+    let h = ScreenHarness()
+    await h.model.refresh()
+    h.model.watchScreen(.window, true)
+    await h.waitUntil { h.tv.shots == 1 }
+    await h.settle()
+    #expect(h.tv.shots == 1)
+    await h.advance(.milliseconds(300))
+    await h.waitUntil { h.tv.shots == 2 }
+    #expect(h.tv.shots == 2)
+    h.model.watchScreen(.window, false)
 }
