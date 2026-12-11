@@ -41,7 +41,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.tvVisibility = tvVisibility
         let window = MainWindowController(model: model, tvVisibility: tvVisibility)
         self.window = window
-        let menu = StatusMenu(model: model, tvVisibility: tvVisibility, openWindow: { [weak window] section in
+        // No modo demonstração, a aba escolhida fica na suíte da demonstração.
+        let tabs = MenuTabState(defaults: demo ? UserDefaults(suiteName: "dev.marcofilho.armac.demo") ?? .standard
+                                              : .standard)
+        let menu = StatusMenu(model: model, tvVisibility: tvVisibility, tabs: tabs,
+                              openWindow: { [weak window] section in
             window?.show(section)
         })
         statusMenu = menu

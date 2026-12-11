@@ -89,7 +89,9 @@ struct TVHeaderView: View {
                     .toggleStyle(PowerSwitchStyle())
                     .labelsHidden()
                     .disabled(!powerEnabled)
-                    .help(tv.canPowerOn ? "" : TVModel.noMACMessage)
+                    .accessibilityLabel("TV")
+                    .accessibilityValue(shownOn ? "Ligada" : "Desligada")
+                    .modifier(NoMACHelp(show: !tv.canPowerOn))
             }
             .padding(.bottom, 6)
 
@@ -128,6 +130,29 @@ struct TVHeaderView: View {
             StepButton(symbol: "plus", label: "Aumentar volume") { tv.stepVolume(by: 1) }
                 .disabled((level ?? 100) >= 100)
         }
+    }
+}
+
+/// Dica no ponteiro só quando falta o MAC para ligar a TV.
+private struct NoMACHelp: ViewModifier {
+    let show: Bool
+
+    func body(content: Content) -> some View {
+        if show { content.help(TVModel.noMACMessage) } else { content }
+    }
+}
+
+/// Nota abaixo do cabeçalho da TV: sem MAC salvo, o Mac não consegue ligar a TV.
+struct TVNoMACHint: View {
+    var body: some View {
+        Text(TVModel.noMACMessage)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: MenuHeaderView.width - 28, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 4)
+            .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity, alignment: .leading)
     }
 }
 

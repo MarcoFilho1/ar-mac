@@ -185,6 +185,8 @@ private struct TVSettingsSection: View {
     @State private var hostText = ""
 
     private var hostValid: Bool { TVModel.parseHost(hostText) != nil }
+    /// O pareamento e a busca na rede decidem o endereço: o campo espera.
+    private var hostLocked: Bool { tv.status == .pairing || tv.isSearching }
     private var hostChanged: Bool { hostText.trimmingCharacters(in: .whitespacesAndNewlines) != (tv.host ?? "") }
     /// Sem pareamento (ou esperando o aviso na TV): mostra "Parear…"; pareada: "Esquecer TV".
     private var needsPairing: Bool {
@@ -200,9 +202,10 @@ private struct TVSettingsSection: View {
                         .labelsHidden()
                         .frame(width: 150)
                         .onSubmit(saveHost)
+                        .disabled(hostLocked)
                     if hostChanged && !hostText.isEmpty {
                         Button("Salvar", action: saveHost)
-                            .disabled(!hostValid)
+                            .disabled(!hostValid || hostLocked)
                     }
                 }
             }

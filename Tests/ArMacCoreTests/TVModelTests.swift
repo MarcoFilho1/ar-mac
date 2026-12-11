@@ -509,3 +509,19 @@ private struct TVHarness {
     #expect(h.model.host == "192.0.2.10")
     #expect(h.model.banner == "Nenhuma TV encontrada na rede.")
 }
+
+@MainActor @Test func setHostDuringPairingIsIgnored() async {
+    let h = TVHarness(key: nil)
+    h.tv.register = "prompt"
+    let pairing = Task { await h.model.pair() }
+    await h.waitUntil { h.model.status == .pairing }
+    #expect(!h.model.setHost("192.0.2.20"))
+    #expect(h.model.host == "192.0.2.10")
+    #expect(h.settings.load().tvHost == "192.0.2.10")
+    #expect(h.model.status == .pairing)
+    await h.waitUntil { !h.tv.sockets.isEmpty }
+    h.tv.sockets[0].push([registered("NEW")])
+    await pairing.value
+    #expect(h.model.status == .ready)
+    #expect(h.model.host == "192.0.2.10")
+}

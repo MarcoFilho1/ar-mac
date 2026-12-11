@@ -53,4 +53,6 @@ import Testing
     #expect(TVModel.parseHost("   ") == nil)
     #expect(TVModel.parseHost("192.0.2 .10") == nil)
     #expect(TVModel.parseHost("http://192.0.2.10") == nil)
+    #expect(TVModel.parseHost("nãoéip") == nil)
+    #expect(TVModel.parseHost("192.0.2.10:3001") == nil)
 }

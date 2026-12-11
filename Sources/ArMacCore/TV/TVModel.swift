@@ -285,10 +285,13 @@ public final class TVModel {
         dropClient()
         connectTask = nil
 
+        let gen = epoch
         var target = host
         if target == nil {
             status = .connecting
             target = await discover()
+            // `forget` durante a busca: este pareamento acabou.
+            guard gen == epoch else { return }
         }
         guard let target else {
             status = .notSetUp
@@ -301,7 +304,6 @@ public final class TVModel {
         }
 
         var key = status == .keyRejected ? nil : keyStore.load()
-        let gen = epoch
         while true {
             status = key == nil ? .pairing : .connecting
             let c = makeClient(target, key)
@@ -353,18 +355,22 @@ public final class TVModel {
 
     // MARK: - Endereço
 
-    /// Endereço digitado nos Ajustes: IP ou nome, sem espaços nem esquema. `nil` se inválido.
+    /// Endereço digitado nos Ajustes: IP ou nome, só letras ASCII, dígitos, "." e "-". `nil` se inválido.
     public nonisolated static func parseHost(_ text: String) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-:[]"))
-        guard !t.isEmpty, !t.contains("//"), t.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        let valid = t.unicodeScalars.allSatisfy { s in
+            s.isASCII && (("a"..."z").contains(s) || ("A"..."Z").contains(s) || ("0"..."9").contains(s)
+                          || s == "." || s == "-")
+        }
+        guard !t.isEmpty, valid else { return nil }
         return t
     }
 
-    /// Troca o endereço da TV (a chave e os MACs ficam). Devolve `false` se o texto não é um endereço.
+    /// Troca o endereço da TV (a chave e os MACs ficam). Devolve `false` se o texto não é um endereço
+    /// ou se um pareamento ou uma busca estão em andamento (eles decidem o endereço).
     @discardableResult
     public func setHost(_ text: String) -> Bool {
-        guard let new = Self.parseHost(text) else { return false }
+        guard !isPairing, !isSearching, let new = Self.parseHost(text) else { return false }
         guard new != host else { return true }
         useHost(new)
         return true
@@ -387,6 +393,10 @@ public final class TVModel {
         epoch += 1
         dropClient()
         connectTask = nil
+        if let pairing = pairingClient {
+            pairingClient = nil
+            Task { await pairing.close() }
+        }
         stepperTask?.cancel()
         pendingVolume = nil
         stepperBaseline = nil

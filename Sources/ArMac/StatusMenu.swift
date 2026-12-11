@@ -78,11 +78,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private static let mainTab: CGFloat = 238
     private static let subTab: CGFloat = 210
 
-    init(model: AppModel, tvVisibility: TVVisibility, openWindow: @escaping (WindowSection) -> Void) {
+    init(model: AppModel, tvVisibility: TVVisibility, tabs: MenuTabState,
+         openWindow: @escaping (WindowSection) -> Void) {
         self.model = model
         tv = tvVisibility.tv
         self.tvVisibility = tvVisibility
-        tabs = MenuTabState()
+        self.tabs = tabs
         self.openWindow = openWindow
         super.init()
         if let button = statusItem.button {
@@ -367,8 +368,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private func buildTVItems() {
         tvHeaderItem.view = fullWidth(NSHostingView(rootView: TVHeaderView(tv: tv)))
-        let hint = noteItem(TVModel.noMACMessage)
-        tvHintItem.view = hint.view
+        tvHintItem.view = fullWidth(NSHostingView(rootView: TVNoMACHint()))
         tvHintItem.isEnabled = false
         configured(tvPromptItem, "", #selector(openSettings))
         tvAppMenu.autoenablesItems = false
