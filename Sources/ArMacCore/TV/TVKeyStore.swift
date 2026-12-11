@@ -1,0 +1,35 @@
+import Foundation
+
+/// Chave de pareamento da TV no Keychain, com migração única do item antigo.
+public struct TVKeyStore {
+    public static let service = "dev.marcofilho.armac.tv-key"
+    public static let legacyService = "armac-tv-client-key"
+
+    private let backend: KeychainBackend
+
+    public init(backend: KeychainBackend = SystemKeychain()) { self.backend = backend }
+
+    private func clean(_ value: String?) -> String? {
+        guard let t = value?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
+    }
+
+    /// Lê o item próprio; se ele não existe, migra uma vez o item antigo.
+    /// Item próprio vazio (depois de `clear`) não volta a migrar.
+    public func load() -> String? {
+        if let own = backend.read(service: Self.service) { return clean(own) }
+        guard let legacy = clean(backend.read(service: Self.legacyService)) else { return nil }
+        try? backend.write(service: Self.service, value: legacy)
+        return legacy
+    }
+
+    public func save(_ key: String) throws {
+        guard let k = clean(key) else { return }
+        try backend.write(service: Self.service, value: k)
+    }
+
+    /// Esquece a chave (grava o item vazio, para não migrar o antigo de novo).
+    public func clear() throws {
+        try backend.write(service: Self.service, value: "")
+    }
+}
