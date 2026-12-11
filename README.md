@@ -1,6 +1,6 @@
 # ar-mac
 
-App nativo para macOS que controla um ar-condicionado LG ThinQ pela barra de menus.
+App nativo para macOS que controla um ar-condicionado LG ThinQ e uma TV LG (webOS) pela barra de menus.
 
 ## O que faz
 
@@ -8,6 +8,8 @@ App nativo para macOS que controla um ar-condicionado LG ThinQ pela barra de men
 - Abre uma janela completa (⌘O) com Energia, Timers, Presets e Ajustes.
 - Mostra o gasto de energia em R$: hoje, total do mês, projeção do mês e comparação entre dias e meses.
 - Oferece "desligar daqui a X min". O app converte o pedido em um timer por horário, que o próprio ar guarda.
+- Controla uma TV LG com webOS pela aba **TV** do menu: ligar e desligar, volume, app, entrada HDMI e controle remoto com setas.
+- Mostra a tela da TV: uma miniatura no menu e uma imagem grande na seção **TV** da janela, com controle pelo teclado.
 
 ## Requisitos
 
@@ -23,6 +25,18 @@ App nativo para macOS que controla um ar-condicionado LG ThinQ pela barra de men
 3. Copie o token e cole só na tela de configuração do ar-mac.
 
 ATENÇÃO: o token dá controle sobre o seu aparelho. Não cole o token em nenhum outro lugar, nem em chat, e-mail ou arquivo. O ar-mac guarda o token no Keychain do macOS.
+
+## Como parear a TV
+
+A TV usa outro caminho, sem token: o Mac conversa direto com a TV pela rede de casa.
+
+1. Ligue a TV na mesma rede do Mac.
+2. Abra **Ajustes** no ar-mac e procure a seção **TV**.
+3. Clique em **Procurar na rede**. Se a TV não aparecer, digite o IP da TV.
+4. Clique em **Parear…**.
+5. Aceite o aviso na TV com o controle remoto.
+
+O ar-mac guarda a chave de pareamento no Keychain. Para ligar a TV desligada pelo Mac, ative "Ligar via Wi-Fi" (ou "Ligar pelo celular") nas configurações da TV.
 
 ## Instalar
 
@@ -76,6 +90,13 @@ Estes recursos ficam só no app LG ThinQ do celular:
 - bipe;
 - consumo de energia por hora.
 
+Limites da TV:
+
+- A TV só responde na mesma rede do Mac. Fora de casa, a aba TV mostra "TV fora de alcance".
+- A tela da TV chega como imagens, cerca de 2 por segundo, sem som. Ela serve para navegar, não para assistir.
+- Alguns apps bloqueiam a captura. Nesse caso, o app mostra "Tela indisponível".
+- A captura só roda com a aba TV do menu aberta ou com a seção TV da janela visível.
+
 ## Desenvolvimento
 
 Execute os testes com:
@@ -98,6 +119,8 @@ O ar-mac reescreve as chamadas em Swift e não copia o código desses projetos.
 ## English summary
 
 ar-mac is a native macOS menu-bar app (Swift Package, macOS 14+, Apple Silicon) that controls an LG ThinQ air conditioner through the official ThinQ Connect API. It has a menu-bar popover for daily control and a full window for energy cost (in R$), one-shot timers, presets and settings.
+
+It also controls an LG webOS TV over the local network: a TV tab in the menu (power, volume, app, HDMI input, remote with arrows) and a TV section in the window with a live view of the TV screen (about 2 frames per second, no sound). Pair it in Settings → TV and accept the prompt on the TV; the pairing key stays in the Keychain. The TV only answers on the same network, and the screen capture runs only while the TV tab or the TV section is visible.
 
 - Create a personal access token at https://connect-pat.lgthinq.com. Paste it only into the app. The app stores it in the macOS Keychain.
 - Install with `scripts/instalar.sh`. Try the demo with `open --env ARMAC_DEMO=1 build/ar-mac.app`. Read the state from the terminal with `swift run armac-cli estado`.
