@@ -1,0 +1,516 @@
+import Foundation
+import Observation
+
+public enum TVStatus: Equatable, Sendable {
+    /// Sem TV pareada (sem host ou sem chave).
+    case notSetUp
+    case connecting
+    /// O aviso de pareamento está na TV, esperando o usuário.
+    case pairing
+    case ready
+    /// TV desligada ou fora da rede.
+    case unreachable
+    /// A TV recusou a chave guardada: falta parear de novo.
+    case keyRejected
+}
+
+/// Estado da aba TV: conecta na TV, consulta com o menu ou a janela abertos e manda comandos.
+/// Independente do ar: tem as próprias consultas e o próprio aviso.
+@MainActor @Observable
+public final class TVModel {
+    public static let openPollInterval: Duration = .seconds(5)
+    /// Fechado o menu e a janela, o socket fica aberto por isto e depois fecha.
+    public static let idleCloseDelay: Duration = .seconds(60)
+    public static let stepperDelay: Duration = .milliseconds(600)
+    public static let bannerDuration: Duration = .seconds(3)
+    /// Depois do Wake-on-LAN: tenta conectar a cada 2 s por até 20 s.
+    public static let wakeRetryInterval: Duration = .seconds(2)
+    public static let wakeTimeout: Duration = .seconds(20)
+
+    public static let noMACMessage = "Pareie a TV com ela ligada para poder ligá-la pelo Mac."
+
+    public private(set) var state: TVState?
+    public private(set) var status: TVStatus
+    public private(set) var banner: String?
+    /// Wake-on-LAN enviado; esperando a TV responder.
+    public private(set) var isWaking = false
+    public private(set) var host: String?
+    public private(set) var macs: [String]
+
+    /// Ligar pelo Mac só funciona com um MAC salvo.
+    public var canPowerOn: Bool { !macs.isEmpty }
+
+    @ObservationIgnored private let settingsStore: SettingsStore
+    @ObservationIgnored private let keyStore: TVKeyStore
+    @ObservationIgnored private let clock: any Clock<Duration>
+    /// Começa a medir o tempo no relógio injetado; a função devolvida diz quanto passou.
+    @ObservationIgnored private let startStopwatch: () -> () -> Duration
+    @ObservationIgnored private let makeClient: (_ host: String, _ key: String?) -> TVClient
+    @ObservationIgnored private let discover: () async -> String?
+    @ObservationIgnored private let wake: ([String]) async -> Bool
+
+    @ObservationIgnored private var client: TVClient?
+    @ObservationIgnored private var connectTask: Task<TVClient?, Never>?
+    /// Sobe a cada pareamento, `forget` e fechamento por falta de uso: conexão velha é descartada.
+    @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private var isPairing = false
+    /// Cliente do pareamento em andamento (para `forget` interromper a espera do aviso na TV).
+    @ObservationIgnored private var pairingClient: TVClient?
+    @ObservationIgnored private var visible = false
+    @ObservationIgnored private var commandsInFlight = 0
+
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var idleTask: Task<Void, Never>?
+    @ObservationIgnored private var bannerTask: Task<Void, Never>?
+    @ObservationIgnored private var stepperTask: Task<Void, Never>?
+    /// Volume pedido pelo stepper e ainda não enviado.
+    @ObservationIgnored private var pendingVolume: Int?
+    /// Estado antes do primeiro toque do stepper (para desfazer).
+    @ObservationIgnored private var stepperBaseline: TVState?
+
+    public init<C: Clock<Duration>>(settings: SettingsStore,
+                keyStore: TVKeyStore,
+                clock: C,
+                makeClient: @escaping (_ host: String, _ key: String?) -> TVClient = { host, key in
+                    TVClient(host: host, clientKey: key, factory: URLSessionTVSocketFactory(host: host))
+                },
+                discover: @escaping () async -> String? = { await TVDiscovery.find() },
+                wake: @escaping ([String]) async -> Bool = { await WakeOnLAN.send(macs: $0) }) {
+        settingsStore = settings
+        self.keyStore = keyStore
+        self.clock = clock
+        startStopwatch = { Self.stopwatch(clock) }
+        self.makeClient = makeClient
+        self.discover = discover
+        self.wake = wake
+        let s = settings.load()
+        host = s.tvHost
+        macs = s.tvMACs
+        // A chave só é lida ao conectar (o Keychain pode pedir permissão).
+        status = s.tvHost == nil ? .notSetUp : .connecting
+    }
+
+    /// Modo demonstração: TV falsa em memória, sem rede.
+    public static func demo() -> TVModel {
+        let suite = "dev.marcofilho.armac.demo-tv"
+        let store = SettingsStore(defaults: UserDefaults(suiteName: suite) ?? .standard)
+        store.update {
+            $0.tvHost = DemoTV.host
+            $0.tvMACs = [DemoTV.mac]
+        }
+        let keyStore = TVKeyStore(backend: MemoryKeychain())
+        try? keyStore.save(DemoTV.key)
+        let tv = DemoTV()
+        return TVModel(settings: store, keyStore: keyStore, clock: ContinuousClock(),
+                       makeClient: { host, key in TVClient(host: host, clientKey: key, factory: tv) },
+                       discover: { DemoTV.host },
+                       wake: { _ in tv.wake(); return true })
+    }
+
+    // MARK: - Visibilidade
+
+    /// Menu ou janela abertos: consulta agora e a cada 5 s. Fechados: para e fecha o socket 60 s depois.
+    public func visibility(_ open: Bool) {
+        guard open != visible else { return }
+        visible = open
+        if open {
+            idleTask?.cancel()
+            idleTask = nil
+            startPolling()
+        } else {
+            pollTask?.cancel()
+            pollTask = nil
+            scheduleIdleClose()
+        }
+    }
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self, clock] in
+            await self?.refresh()
+            while !Task.isCancelled {
+                do { try await clock.sleep(for: Self.openPollInterval) } catch { return }
+                await self?.refresh()
+            }
+        }
+    }
+
+    private func scheduleIdleClose() {
+        guard !visible else { return }
+        idleTask?.cancel()
+        idleTask = Task { [weak self, clock] in
+            do { try await clock.sleep(for: Self.idleCloseDelay) } catch { return }
+            guard let self, !self.visible else { return }
+            self.epoch += 1
+            self.dropClient()
+        }
+    }
+
+    // MARK: - Leitura
+
+    /// Lê o estado da TV, conectando (ou reconectando) se preciso.
+    public func refresh() async {
+        guard !isPairing, let c = await connectedClient() else { return }
+        await read(c)
+    }
+
+    private func read(_ c: TVClient) async {
+        do {
+            var fresh = try await TVState.read(from: c)
+            guard client === c else { return }
+            status = .ready
+            // Com comando a caminho, a leitura pode estar velha: mantém o que a tela mostra.
+            guard commandsInFlight == 0 else { return }
+            if let pendingVolume { fresh.volume = pendingVolume }
+            state = fresh
+        } catch {
+            // Consulta cancelada (menu fechou no meio): a conexão continua boa.
+            guard client === c, !(error is CancellationError), !Task.isCancelled else { return }
+            handleConnectionError(error)
+        }
+    }
+
+    // MARK: - Conexão
+
+    /// Devolve o cliente conectado; sem um, conecta com o host e a chave guardados.
+    /// Conexões ao mesmo tempo (consulta e comando) esperam a mesma tentativa.
+    private func connectedClient() async -> TVClient? {
+        if let client { return client }
+        if let connectTask { return await connectTask.value }
+        guard status != .keyRejected else { return nil }
+        guard let host, let key = keyStore.load() else {
+            status = .notSetUp
+            return nil
+        }
+        if status != .ready { status = .connecting }
+        let gen = epoch
+        let task = Task { [weak self] () -> TVClient? in
+            await self?.open(host: host, key: key, epoch: gen)
+        }
+        connectTask = task
+        let c = await task.value
+        if connectTask == task { connectTask = nil }
+        return c
+    }
+
+    private func open(host: String, key: String, epoch gen: Int) async -> TVClient? {
+        let c = makeClient(host, key)
+        do {
+            let newKey = try await c.connect()
+            guard gen == epoch else {
+                await c.close()
+                return nil
+            }
+            if newKey != key { try? keyStore.save(newKey) }
+            client = c
+            status = .ready
+            if !visible { scheduleIdleClose() }
+            await saveMACs(from: c)
+            return client === c ? c : nil
+        } catch {
+            await c.close()
+            if gen == epoch { handleConnectionError(error) }
+            return nil
+        }
+    }
+
+    /// Lê os MACs da TV (Wi-Fi e cabo) e grava nos ajustes se mudaram.
+    private func saveMACs(from c: TVClient) async {
+        guard let info = try? await c.request("ssap://com.webos.service.connectionmanager/getinfo") else { return }
+        var found: [String] = []
+        for block in ["wifiInfo", "wiredInfo"] {
+            guard let mac = info[block]?["macAddress"]?.string?.uppercased(),
+                  WakeOnLAN.packet(mac: mac) != nil, !found.contains(mac) else { continue }
+            found.append(mac)
+        }
+        guard !found.isEmpty, found != macs else { return }
+        macs = found
+        settingsStore.update { $0.tvMACs = found }
+    }
+
+    private func handleConnectionError(_ error: Error) {
+        switch error as? TVError {
+        case .keyRejected?, .pairingRejected?:
+            dropClient()
+            status = .keyRejected
+            state = nil
+        case .command?:
+            break
+        default:
+            // Inalcançável, sem resposta ou conexão caída: a próxima consulta conecta de novo.
+            dropClient()
+            status = .unreachable
+            state = nil
+        }
+    }
+
+    private func dropClient() {
+        guard let c = client else { return }
+        client = nil
+        Task { await c.close() }
+    }
+
+    // MARK: - Pareamento
+
+    /// Acha a TV (se ainda não tem host), conecta, guarda a chave e os MACs.
+    /// Usa a chave guardada se houver; se a TV recusar, pede o aviso na TV.
+    public func pair() async {
+        guard !isPairing else { return }
+        isPairing = true
+        defer { isPairing = false }
+        epoch += 1
+        dropClient()
+        connectTask = nil
+
+        var target = host
+        if target == nil {
+            status = .connecting
+            target = await discover()
+        }
+        guard let target else {
+            status = .notSetUp
+            showBanner("Nenhuma TV encontrada na rede.")
+            return
+        }
+        if target != host {
+            host = target
+            settingsStore.update { $0.tvHost = target }
+        }
+
+        var key = status == .keyRejected ? nil : keyStore.load()
+        let gen = epoch
+        while true {
+            status = key == nil ? .pairing : .connecting
+            let c = makeClient(target, key)
+            pairingClient = c
+            defer { if pairingClient === c { pairingClient = nil } }
+            do {
+                let newKey = try await c.connect()
+                guard gen == epoch else {
+                    await c.close()
+                    return
+                }
+                do {
+                    try keyStore.save(newKey)
+                } catch {
+                    showBanner("Não deu para salvar a chave da TV no Keychain.")
+                }
+                client = c
+                status = .ready
+                await saveMACs(from: c)
+                await read(c)
+                if !visible { scheduleIdleClose() }
+                return
+            } catch TVError.keyRejected where key != nil {
+                await c.close()
+                key = nil // A TV esqueceu o Mac: pede o aviso na TV.
+            } catch {
+                await c.close()
+                guard gen == epoch else { return }
+                pairingFailed(error)
+                return
+            }
+        }
+    }
+
+    private func pairingFailed(_ error: Error) {
+        switch error as? TVError {
+        case .pairingRejected?, .keyRejected?:
+            status = .notSetUp
+            showBanner("A TV recusou o pareamento.")
+        case .timedOut?:
+            status = .notSetUp
+            showBanner("O aviso na TV expirou. Tente de novo.")
+        default:
+            status = .unreachable
+            showBanner("A TV está fora de alcance. Ligue a TV e tente de novo.")
+        }
+    }
+
+    /// Esquece a TV: fecha a conexão, apaga a chave, o host e os MACs.
+    public func forget() {
+        epoch += 1
+        dropClient()
+        connectTask = nil
+        if let pairing = pairingClient {
+            pairingClient = nil
+            Task { await pairing.close() }
+        }
+        stepperTask?.cancel()
+        pendingVolume = nil
+        stepperBaseline = nil
+        try? keyStore.clear()
+        settingsStore.update {
+            $0.tvHost = nil
+            $0.tvMACs = []
+        }
+        host = nil
+        macs = []
+        state = nil
+        status = .notSetUp
+    }
+
+    // MARK: - Comandos
+
+    /// Ligar: Wake-on-LAN com os MACs salvos e depois tenta conectar. Desligar: `system/turnOff`.
+    @discardableResult
+    public func setPower(_ on: Bool) -> Task<Void, Never> {
+        guard on else { return send(.power(false)) { $0.isOn = false } }
+        return Task { [weak self] in await self?.powerOn() }
+    }
+
+    @discardableResult
+    public func setVolume(_ volume: Int) -> Task<Void, Never> {
+        stepperTask?.cancel()
+        pendingVolume = nil
+        let baseline = stepperBaseline
+        stepperBaseline = nil
+        let v = Self.clampVolume(volume)
+        return send(.volume(v), baseline: baseline) { $0.volume = v }
+    }
+
+    /// Muda o volume na tela na hora; envia um só comando (com a soma) 0,6 s depois do último toque.
+    public func stepVolume(by delta: Int) {
+        guard let current = pendingVolume ?? state?.volume else { return }
+        if pendingVolume == nil { stepperBaseline = state }
+        let next = Self.clampVolume(current + delta)
+        pendingVolume = next
+        state?.volume = next
+        stepperTask?.cancel()
+        stepperTask = Task { [weak self, clock] in
+            do { try await clock.sleep(for: Self.stepperDelay) } catch { return }
+            guard let self, let target = self.pendingVolume else { return }
+            let baseline = self.stepperBaseline
+            self.pendingVolume = nil
+            self.stepperBaseline = nil
+            await self.send(.volume(target), baseline: baseline) { $0.volume = target }.value
+        }
+    }
+
+    @discardableResult
+    public func setMute(_ muted: Bool) -> Task<Void, Never> {
+        send(.mute(muted)) { $0.muted = muted }
+    }
+
+    @discardableResult
+    public func launch(_ appID: String) -> Task<Void, Never> {
+        send(.launch(appID)) { $0.appID = appID }
+    }
+
+    @discardableResult
+    public func switchInput(_ inputID: String) -> Task<Void, Never> {
+        let appID = state?.inputs.first { $0.id == inputID }?.appID
+        return send(.input(inputID)) { s in
+            if let appID, !appID.isEmpty { s.appID = appID }
+        }
+    }
+
+    @discardableResult
+    public func press(_ button: TVButton) -> Task<Void, Never> {
+        send(.button(button)) { _ in }
+    }
+
+    private static func clampVolume(_ v: Int) -> Int { min(100, max(0, v)) }
+
+    /// Mostra a mudança na tela na hora e envia em seguida; desfaz se falhar.
+    private func send(_ command: TVCommand, baseline: TVState? = nil,
+                      optimistic: (inout TVState) -> Void) -> Task<Void, Never> {
+        let previous = baseline ?? state
+        if var s = state {
+            optimistic(&s)
+            state = s
+        }
+        commandsInFlight += 1
+        return Task { [weak self] in
+            guard let self else { return }
+            await self.deliver(command, previous: previous)
+            self.commandsInFlight -= 1
+            if !self.visible { self.scheduleIdleClose() }
+        }
+    }
+
+    /// Envia o comando. Se o socket já tinha caído (`.notConnected`), conecta de novo e tenta uma vez mais.
+    private func deliver(_ command: TVCommand, previous: TVState?) async {
+        var retried = false
+        while true {
+            guard let c = await connectedClient() else {
+                // Sem conexão: a falha já pode ter limpado o estado; senão, desfaz.
+                if state != nil { state = previous }
+                showBanner(status == .unreachable ? "A TV está fora de alcance." : "Pareie a TV de novo.")
+                return
+            }
+            do {
+                try await command.perform(on: c)
+                if command == .power(false), client === c { dropClient() }
+                return
+            } catch TVError.notConnected where !retried {
+                // O socket caiu sem a gente saber: conexão nova e uma nova tentativa.
+                retried = true
+                if client === c { dropClient() }
+            } catch {
+                if command == .power(false), Self.isConnectionLoss(error) {
+                    // Ao desligar, a TV pode cortar a conexão antes de responder.
+                    if client === c { dropClient() }
+                    return
+                }
+                state = previous
+                commandFailed(error, client: c)
+                return
+            }
+        }
+    }
+
+    private static func isConnectionLoss(_ error: Error) -> Bool {
+        guard let e = error as? TVError else { return false }
+        return e == .unreachable || e == .timedOut
+    }
+
+    private func commandFailed(_ error: Error, client c: TVClient) {
+        if case .command? = error as? TVError {
+            showBanner("A TV recusou o comando.")
+            return
+        }
+        if client === c { handleConnectionError(error) }
+        showBanner(status == .keyRejected ? "Pareie a TV de novo." : "A TV está fora de alcance.")
+    }
+
+    private func powerOn() async {
+        guard !macs.isEmpty else {
+            showBanner(Self.noMACMessage)
+            return
+        }
+        guard !isWaking else { return }
+        isWaking = true
+        defer { isWaking = false }
+        guard await wake(macs) else {
+            showBanner("Não deu para enviar o sinal de ligar.")
+            return
+        }
+        let elapsed = startStopwatch()
+        while true {
+            if status == .keyRejected || status == .notSetUp { return }
+            if let c = await connectedClient() {
+                await read(c)
+                if state?.isOn == true { return }
+            }
+            guard elapsed() + Self.wakeRetryInterval <= Self.wakeTimeout else { break }
+            do { try await clock.sleep(for: Self.wakeRetryInterval) } catch { return }
+        }
+        showBanner("A TV não respondeu. Confira se ela está na mesma rede.")
+    }
+
+    /// Mede o tempo no relógio injetado (o de teste só anda quando o teste manda).
+    private static func stopwatch<C: Clock<Duration>>(_ clock: C) -> () -> Duration {
+        let start = clock.now
+        return { start.duration(to: clock.now) }
+    }
+
+    private func showBanner(_ text: String) {
+        banner = text
+        bannerTask?.cancel()
+        bannerTask = Task { [weak self, clock] in
+            do { try await clock.sleep(for: Self.bannerDuration) } catch { return }
+            self?.banner = nil
+        }
+    }
+}

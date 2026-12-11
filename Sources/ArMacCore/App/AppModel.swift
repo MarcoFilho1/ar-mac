@@ -250,22 +250,19 @@ public final class AppModel {
     /// Campo vazio apaga a tarifa (a energia mostra só kWh).
     public func setTariff(text: String) {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            settings.tariff = nil
-            settingsStore.save(settings)
+            settings = settingsStore.update { $0.tariff = nil }
             return
         }
         guard let value = AppSettings.parseTariff(text) else {
             showBanner("Tarifa inválida.")
             return
         }
-        settings.tariff = value
-        settingsStore.save(settings)
+        settings = settingsStore.update { $0.tariff = value }
     }
 
     /// Só guarda a escolha; o registro no sistema (`SMAppService`) fica com a janela.
     public func setLaunchAtLogin(_ on: Bool) {
-        settings.launchAtLogin = on
-        settingsStore.save(settings)
+        settings = settingsStore.update { $0.launchAtLogin = on }
     }
 
     // MARK: - Presets

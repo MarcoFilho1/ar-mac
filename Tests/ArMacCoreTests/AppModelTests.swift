@@ -427,6 +427,28 @@ private struct Harness {
     #expect(saved.launchAtLogin == true)
 }
 
+/// A TV grava host e MACs no mesmo lugar depois de o ar abrir: mudar a tarifa não apaga isso.
+@MainActor @Test func acSettingsKeepTVFields() {
+    let suite = "armac-test-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    let store = SettingsStore(defaults: defaults)
+    let model = AppModel(api: nil, clock: TestClock(), now: { date(14, 0) },
+                         tokenStore: TokenStore(backend: MemoryKeychain()),
+                         settingsStore: store,
+                         presetStore: PresetStore(fileURL: FileManager.default.temporaryDirectory
+                            .appendingPathComponent(suite).appendingPathComponent("p.json")),
+                         calendar: fortaleza)
+    store.update { $0.tvHost = "192.0.2.10"; $0.tvMACs = ["AA:BB:CC:00:00:01"] }
+    model.setTariff(text: "1,10")
+    model.setLaunchAtLogin(true)
+    model.setTariff(text: "")
+    let saved = store.load()
+    #expect(saved.tvHost == "192.0.2.10")
+    #expect(saved.tvMACs == ["AA:BB:CC:00:00:01"])
+    #expect(saved.launchAtLogin)
+    #expect(saved.tariff == nil)
+}
+
 @MainActor @Test func deviceModelComesFromDeviceList() async {
     let h = Harness()
     h.fake.deviceList = .array([.object([
