@@ -36,10 +36,10 @@ private final class FakeKeychain: KeychainBackend, @unchecked Sendable {
 @Test func tvKeyMigratesOnce() throws {
     let fake = FakeKeychain(["armac-tv-client-key": "K"])
     let store = TVKeyStore(backend: fake)
-    #expect(store.load() == "K")
+    #expect(try store.load() == "K")
     #expect(fake.items["dev.marcofilho.armac.tv-key"] == "K")
     fake.reads.removeAll()
-    #expect(store.load() == "K")
+    #expect(try store.load() == "K")
     #expect(!fake.reads.contains("armac-tv-client-key"))
 }
 
@@ -47,10 +47,21 @@ private final class FakeKeychain: KeychainBackend, @unchecked Sendable {
     let fake = FakeKeychain(["armac-tv-client-key": "OLD"])
     let store = TVKeyStore(backend: fake)
     try store.save(" NEW \n")
-    #expect(store.load() == "NEW")
+    #expect(try store.load() == "NEW")
     try store.clear()
-    #expect(store.load() == nil)
-    #expect(TVKeyStore(backend: FakeKeychain([:])).load() == nil)
+    #expect(try store.load() == nil)
+    #expect(try TVKeyStore(backend: FakeKeychain([:])).load() == nil)
+}
+
+private struct DenyingKeychain: KeychainBackend {
+    func read(service: String) throws -> String? { throw KeychainError(status: errSecUserCanceled) }
+    func write(service: String, value: String) throws {}
+}
+
+@Test func tvKeyDeniedReadThrows() {
+    // Recusa (ou aviso cancelado) é diferente de "não tem chave".
+    #expect(throws: KeychainError.self) { try TVKeyStore(backend: DenyingKeychain()).load() }
+    #expect(TokenStore(backend: DenyingKeychain()).token() == nil)
 }
 
 @Test func magicPacketRejectsSignedOctets() {

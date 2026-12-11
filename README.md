@@ -5,7 +5,7 @@ App nativo para macOS que controla um ar-condicionado LG ThinQ e uma TV LG (webO
 ## O que faz
 
 - Mostra um floco na barra de menus: aceso com o ar ligado, apagado com o ar desligado. O menu tem o controle do dia a dia: ligar, desligar, temperatura, modo e ventilação.
-- Abre uma janela completa (⌘O) com Energia, Timers, Presets e Ajustes.
+- Abre uma janela completa (⌘O) com Energia, Timers, Presets, TV e Ajustes.
 - Mostra o gasto de energia em R$: hoje, total do mês, projeção do mês e comparação entre dias e meses.
 - Oferece "desligar daqui a X min". O app converte o pedido em um timer por horário, que o próprio ar guarda.
 - Controla uma TV LG com webOS pela aba **TV** do menu: ligar e desligar, volume, app, entrada HDMI e controle remoto com setas.
@@ -93,7 +93,7 @@ Estes recursos ficam só no app LG ThinQ do celular:
 Limites da TV:
 
 - A TV só responde na mesma rede do Mac. Fora de casa, a aba TV mostra "TV fora de alcance".
-- A tela da TV chega como imagens, cerca de 2 por segundo, sem som. Ela serve para navegar, não para assistir.
+- A tela da TV chega como imagens, sem som: cerca de 2 por segundo na janela e 1 por segundo no menu. Ela serve para navegar, não para assistir.
 - Alguns apps bloqueiam a captura. Nesse caso, o app mostra "Tela indisponível".
 - A captura só roda com a aba TV do menu aberta ou com a seção TV da janela visível.
 

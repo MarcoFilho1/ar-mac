@@ -679,3 +679,42 @@ private func tokenModel(store: TokenStore, offline: Bool = false) -> AppModel {
     await h.model.finishQuickCoolBeforeQuit()
     #expect(h.fake.controls.isEmpty)
 }
+
+/// Keychain em memória que anota se alguma leitura ou gravação rodou na thread principal.
+private final class ThreadCheckingKeychain: KeychainBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: String] = [:]
+    private var _mainThreadCalls = 0
+    private var _calls = 0
+    var mainThreadCalls: Int { lock.withLock { _mainThreadCalls } }
+    var calls: Int { lock.withLock { _calls } }
+
+    private func note() {
+        let main = Thread.isMainThread
+        lock.withLock {
+            _calls += 1
+            if main { _mainThreadCalls += 1 }
+        }
+    }
+
+    func read(service: String) -> String? {
+        note()
+        return lock.withLock { items[service] }
+    }
+
+    func write(service: String, value: String) throws {
+        note()
+        lock.withLock { items[service] = value }
+    }
+}
+
+@MainActor @Test func tokenKeychainNeverOnMainThread() async {
+    // O aviso de senha do Keychain trava quem chama: na thread principal, congelava o menu.
+    let keychain = ThreadCheckingKeychain()
+    let model = tokenModel(store: TokenStore(backend: keychain))
+    await model.start()
+    let result = await model.saveToken("token-novo")
+    #expect(result == .idle)
+    #expect(keychain.calls > 0)
+    #expect(keychain.mainThreadCalls == 0)
+}

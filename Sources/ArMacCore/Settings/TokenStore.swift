@@ -2,7 +2,9 @@ import Foundation
 import Security
 
 public protocol KeychainBackend {
-    func read(service: String) -> String?
+    /// `nil`: o item não existe. Lança quando o Keychain recusa ou a pessoa cancela o aviso
+    /// (`errSecUserCanceled`, `errSecAuthFailed`, `errSecInteractionNotAllowed`…).
+    func read(service: String) throws -> String?
     func write(service: String, value: String) throws
 }
 
@@ -17,12 +19,15 @@ public struct SystemKeychain: KeychainBackend {
          kSecAttrAccount as String: NSUserName()]
     }
 
-    public func read(service: String) -> String? {
+    public func read(service: String) throws -> String? {
         var q = query(service)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+        guard let data = out as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -52,9 +57,10 @@ public struct TokenStore {
     }
 
     /// Lê o item próprio; se faltar, migra uma vez o item antigo.
+    /// Keychain recusado conta como sem token: a janela pede o token de novo.
     public func token() -> String? {
-        if let own = clean(backend.read(service: Self.service)) { return own }
-        guard let legacy = clean(backend.read(service: Self.legacyService)) else { return nil }
+        if let own = clean(try? backend.read(service: Self.service)) { return own }
+        guard let legacy = clean(try? backend.read(service: Self.legacyService)) else { return nil }
         try? backend.write(service: Self.service, value: legacy)
         return legacy
     }

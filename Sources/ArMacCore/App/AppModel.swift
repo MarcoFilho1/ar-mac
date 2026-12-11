@@ -128,7 +128,7 @@ public final class AppModel {
         if api == nil {
             if let injectedAPI {
                 api = injectedAPI
-            } else if let token = tokenStore.token() {
+            } else if let token = await readToken() {
                 api = makeClient(token, settings.clientID)
             } else {
                 connection = .noToken
@@ -159,7 +159,7 @@ public final class AppModel {
             // Sem rede ou erro do servidor: grava e deixa as consultas tentarem.
         }
         do {
-            try tokenStore.save(token)
+            try await writeToken(token)
         } catch {
             tokenAttempt = .keychainFailed
             showBanner(TokenAttempt.keychainFailed.message ?? "")
@@ -174,6 +174,18 @@ public final class AppModel {
             needsToken = false
         }
         return tokenAttempt
+    }
+
+    /// O Keychain pode mostrar um aviso de senha e travar quem chama até a pessoa responder.
+    /// Lê e grava o token numa tarefa fora da thread principal, para o menu não congelar.
+    private func readToken() async -> String? {
+        let box = TokenStoreBox(store: tokenStore)
+        return await Task.detached { box.store.token() }.value
+    }
+
+    private func writeToken(_ token: String) async throws {
+        let box = TokenStoreBox(store: tokenStore)
+        try await Task.detached { try box.store.save(token) }.value
     }
 
     /// Menu ou janela abertos: consulta a cada 5 s; os dois fechados: a cada 30 s.
@@ -563,6 +575,10 @@ private final class OnceGate: @unchecked Sendable {
     private var opened = false
     func open() -> Bool { lock.withLock { defer { opened = true }; return !opened } }
 }
+
+/// Leva o `TokenStore` para a tarefa fora da thread principal. O Keychain do sistema pode ser
+/// usado de qualquer thread, e os Keychains em memória têm trava própria.
+private struct TokenStoreBox: @unchecked Sendable { let store: TokenStore }
 
 /// Keychain em memória: o modo demonstração nunca grava no Keychain real.
 final class MemoryKeychain: KeychainBackend, @unchecked Sendable {

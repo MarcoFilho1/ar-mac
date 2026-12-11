@@ -128,12 +128,14 @@ private final class WakeRecorder: @unchecked Sendable {
 private struct TVHarness {
     let tv = FakeTV()
     let clock = TestClock()
-    let keychain = MemoryKeychain()
+    let keychain: KeychainBackend
     let settings: SettingsStore
     let wakes = WakeRecorder()
     let model: TVModel
 
-    init(host: String? = "192.0.2.10", key: String? = "K1", macs: [String] = [], discovered: String? = nil) {
+    init(host: String? = "192.0.2.10", key: String? = "K1", macs: [String] = [], discovered: String? = nil,
+         keychain: KeychainBackend = MemoryKeychain()) {
+        self.keychain = keychain
         let suite = "armac-tv-test-\(UUID().uuidString)"
         settings = SettingsStore(defaults: UserDefaults(suiteName: suite)!)
         var s = settings.load()
@@ -154,7 +156,11 @@ private struct TVHarness {
                         wake: { macs in wakes.record(macs); return true })
     }
 
-    var storedKey: String? { TVKeyStore(backend: keychain).load() }
+    /// Chave no Keychain depois de terminar as gravações em andamento (elas rodam fora da thread principal).
+    func storedKey() async -> String? {
+        await model.keyWritesFinished()
+        return try? TVKeyStore(backend: keychain).load()
+    }
 
     func settle() async {
         for _ in 0..<5 { try? await Task.sleep(for: .milliseconds(2)) }
@@ -204,7 +210,7 @@ private struct TVHarness {
     h.tv.sockets[0].push([registered("NEW")])
     await pairing.value
     #expect(h.model.status == .ready)
-    #expect(h.storedKey == "NEW")
+    #expect(await h.storedKey() == "NEW")
     let s = h.settings.load()
     #expect(s.tvHost == "192.0.2.10")
     #expect(s.tvMACs == ["AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02"])
@@ -247,7 +253,7 @@ private struct TVHarness {
     h.tv.key = "K2"
     await h.model.pair()
     #expect(h.model.status == .ready)
-    #expect(h.storedKey == "K2")
+    #expect(await h.storedKey() == "K2")
     let reg = tvJSON(h.tv.sockets.last!.sent[0])
     #expect(reg["payload"]?["client-key"] == nil)
 }
@@ -386,7 +392,7 @@ private struct TVHarness {
     h.model.forget()
     #expect(h.model.status == .notSetUp)
     #expect(h.model.state == nil)
-    #expect(h.storedKey == nil)
+    #expect(await h.storedKey() == nil)
     let s = h.settings.load()
     #expect(s.tvHost == nil)
     #expect(s.tvMACs.isEmpty)
@@ -416,7 +422,7 @@ private struct TVHarness {
     await pairing.value
     #expect(h.model.status == .notSetUp)
     #expect(h.tv.sockets[0].isClosed)
-    #expect(h.storedKey == nil)
+    #expect(await h.storedKey() == nil)
 }
 
 /// Leitura que começou antes de um comando não desfaz a mudança confirmada.
@@ -525,4 +531,92 @@ private struct TVHarness {
     await pairing.value
     #expect(h.model.status == .ready)
     #expect(h.model.host == "192.0.2.10")
+}
+
+// MARK: - Keychain fora da thread principal
+
+/// Keychain em memória que conta leituras, pode segurar a leitura (semáforo) e recusar as primeiras.
+private final class ControlledKeychain: KeychainBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: String]
+    private var _reads = 0
+    var denials = 0
+    let gate: DispatchSemaphore?
+
+    init(_ items: [String: String], gated: Bool = false) {
+        self.items = items
+        gate = gated ? DispatchSemaphore(value: 0) : nil
+    }
+
+    var reads: Int { lock.withLock { _reads } }
+    func item(_ service: String) -> String? { lock.withLock { items[service] } }
+
+    func read(service: String) throws -> String? {
+        gate?.wait()
+        gate?.signal() // depois de solto, as próximas leituras passam direto
+        return try lock.withLock {
+            _reads += 1
+            if denials > 0 {
+                denials -= 1
+                throw KeychainError(status: errSecUserCanceled)
+            }
+            return items[service]
+        }
+    }
+
+    func write(service: String, value: String) throws { lock.withLock { items[service] = value } }
+}
+
+@MainActor @Test func forgetDuringSlowLoadKeepsKeyForgotten() async {
+    // Só o item antigo existe: a leitura vai migrar a chave para o item próprio.
+    let keychain = ControlledKeychain(["armac-tv-client-key": "OLD"], gated: true)
+    let h = TVHarness(key: nil, keychain: keychain)
+    // A leitura da abertura está presa no Keychain (aviso de senha na tela).
+    h.model.forget()
+    keychain.gate?.signal()
+    await h.model.keyWritesFinished()
+    #expect(keychain.item(TVKeyStore.service) == "")
+    #expect(await h.storedKey() == nil)
+    // Com um endereço de novo, a TV continua sem chave: nada de parear com a chave esquecida.
+    h.model.setHost("192.0.2.10")
+    await h.model.refresh()
+    #expect(h.model.status == .notSetUp)
+    #expect(h.tv.opens == 0)
+}
+
+@MainActor @Test func newKeyFromConnectIsUsedWithoutReadingAgain() async {
+    let keychain = ControlledKeychain([TVKeyStore.service: "K1"])
+    let h = TVHarness(key: nil, keychain: keychain)
+    h.tv.key = "K2" // a TV devolve outra chave no registro
+    await h.model.refresh()
+    #expect(h.model.status == .ready)
+    let reads = keychain.reads
+    #expect(await h.storedKey() == "K2")
+    // O socket cai; a nova conexão usa a chave nova, sem ler o Keychain.
+    h.tv.sockets[0].close()
+    await h.settle()
+    await h.model.setMute(true).value
+    #expect(h.tv.opens == 2)
+    #expect(tvJSON(h.tv.sockets[1].sent[0])["payload"]?["client-key"]?.string == "K2")
+    #expect(keychain.reads == reads + 1) // só a conferência de `storedKey()`
+}
+
+@MainActor @Test func deniedKeyReadIsRetriedOnNextOpen() async {
+    let keychain = ControlledKeychain([TVKeyStore.service: "K1"])
+    keychain.denials = 1
+    let h = TVHarness(key: nil, keychain: keychain)
+    await h.model.refresh()
+    #expect(h.model.status == .notSetUp)
+    #expect(h.model.banner == TVModel.keyDeniedMessage)
+    #expect(h.tv.opens == 0)
+    // A recusa não vira "sem chave" guardada, mas também não pede de novo a cada consulta.
+    let reads = keychain.reads
+    await h.model.refresh()
+    #expect(keychain.reads == reads)
+    // Abrir o menu (ou a janela) de novo tenta ler outra vez.
+    h.model.visibility(true)
+    await h.waitUntil { h.model.status == .ready }
+    #expect(h.model.status == .ready)
+    #expect(keychain.reads == reads + 1)
+    h.model.visibility(false)
 }

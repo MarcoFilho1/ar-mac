@@ -16,9 +16,10 @@ public struct TVKeyStore {
 
     /// Lê o item próprio; se ele não existe, migra uma vez o item antigo.
     /// Item próprio vazio (depois de `clear`) não volta a migrar.
-    public func load() -> String? {
-        if let own = backend.read(service: Self.service) { return clean(own) }
-        guard let legacy = clean(backend.read(service: Self.legacyService)) else { return nil }
+    /// `nil` = sem chave; lança se o Keychain recusou a leitura (não é o mesmo que não ter chave).
+    public func load() throws -> String? {
+        if let own = try backend.read(service: Self.service) { return clean(own) }
+        guard let legacy = clean(try backend.read(service: Self.legacyService)) else { return nil }
         try? backend.write(service: Self.service, value: legacy)
         return legacy
     }

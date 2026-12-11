@@ -58,9 +58,18 @@ public final class TVModel {
     @ObservationIgnored private let settingsStore: SettingsStore
     @ObservationIgnored private let keyStore: TVKeyStore
     /// Chave lida uma vez, fora da thread principal. O Keychain pode mostrar um aviso
-    /// e travar quem lê até a pessoa responder; na thread principal isso congelava o menu.
+    /// e travar quem lê ou grava até a pessoa responder; na thread principal isso congelava o menu.
+    /// `.some(nil)`: sabemos que não há chave. `nil`: ainda não lida (ou a leitura foi recusada).
     @ObservationIgnored private var cachedKey: String??
-    @ObservationIgnored private var keyLoad: Task<String?, Never>?
+    @ObservationIgnored private var keyLoad: Task<KeyRead, Never>?
+    /// Última gravação na fila: cada gravação espera a anterior (ordem garantida).
+    @ObservationIgnored private var keyWrite: Task<Void, Never>?
+    /// O Keychain recusou a leitura (ou a pessoa cancelou o aviso). Não pede de novo a cada
+    /// consulta; tenta outra vez ao abrir o menu ou a janela, ou ao parear.
+    @ObservationIgnored private var keyDenied = false
+
+    public static let keyDeniedMessage = "O Keychain não liberou a chave da TV. Abra o menu de novo para tentar."
+    static let keySaveFailedMessage = "Não deu para salvar a chave da TV no Keychain."
     @ObservationIgnored private let clock: any Clock<Duration>
     /// Começa a medir o tempo no relógio injetado; a função devolvida diz quanto passou.
     @ObservationIgnored private let startStopwatch: () -> () -> Duration
@@ -144,6 +153,7 @@ public final class TVModel {
         guard open != visible else { return }
         visible = open
         if open {
+            keyDenied = false
             idleTask?.cancel()
             idleTask = nil
             startPolling()
@@ -232,10 +242,26 @@ public final class TVModel {
         if let connectTask { return await connectTask.value }
         // Durante o pareamento a conexão é dele; o status também.
         guard !isPairing, status != .keyRejected else { return nil }
-        guard let host, let key = await loadKey() else {
+        guard host != nil else {
             status = .notSetUp
             return nil
         }
+        let key: String
+        switch await loadKey() {
+        case .found(let found?):
+            key = found
+        case .found(nil):
+            status = .notSetUp
+            return nil
+        case .denied:
+            // Enquanto a recusa vale, o aviso fica na tela a cada consulta.
+            status = .notSetUp
+            showBanner(Self.keyDeniedMessage)
+            return nil
+        }
+        // Durante a leitura, o endereço pode ter mudado e outra conexão (ou um pareamento) pode ter começado.
+        guard let host = self.host, !isPairing, client == nil else { return client }
+        if let connectTask { return await connectTask.value }
         if status != .ready { status = .connecting }
         let gen = epoch
         let task = Task { [weak self] () -> TVClient? in
@@ -247,18 +273,59 @@ public final class TVModel {
         return c
     }
 
-    /// Lê a chave uma vez, numa tarefa fora da thread principal; chamadas ao mesmo tempo
-    /// esperam a mesma leitura.
-    private func loadKey() async -> String? {
-        if let cachedKey { return cachedKey }
+    /// Lê a chave uma vez, numa tarefa fora da thread principal (depois das gravações na fila);
+    /// chamadas ao mesmo tempo esperam a mesma leitura. Leitura recusada não fica guardada.
+    private func loadKey() async -> KeyRead {
+        if let cachedKey { return .found(cachedKey) }
+        if keyDenied { return .denied }
         if keyLoad == nil {
             let box = KeyStoreBox(store: keyStore)
-            keyLoad = Task.detached { box.store.load() }
+            let pendingWrite = keyWrite
+            keyLoad = Task.detached {
+                await pendingWrite?.value
+                do { return .found(try box.store.load()) } catch { return .denied }
+            }
         }
-        guard let task = keyLoad else { return nil }
-        let key = await task.value
-        if keyLoad == task, cachedKey == nil { cachedKey = .some(key) }
-        return cachedKey ?? key
+        guard let task = keyLoad else { return .found(nil) }
+        let result = await task.value
+        if keyLoad == task {
+            keyLoad = nil
+            switch result {
+            case .found(let key): if cachedKey == nil { cachedKey = .some(key) }
+            case .denied: keyDenied = true
+            }
+        }
+        // `forget` ou uma chave nova durante a leitura valem mais que o que foi lido.
+        if let cachedKey { return .found(cachedKey) }
+        return result
+    }
+
+    /// Guarda (ou apaga, com `nil`) a chave: a memória muda na hora; o Keychain, numa tarefa
+    /// fora da thread principal, em fila. `after`: espera também esta leitura (a migração do
+    /// item antigo não pode regravar uma chave esquecida).
+    private func storeKey(_ key: String?, after load: Task<KeyRead, Never>? = nil) {
+        cachedKey = .some(key)
+        keyDenied = false
+        let box = KeyStoreBox(store: keyStore)
+        let previous = keyWrite
+        keyWrite = Task.detached { [weak self] in
+            await previous?.value
+            _ = await load?.value
+            do {
+                if let key { try box.store.save(key) } else { try box.store.clear() }
+            } catch {
+                guard key != nil else { return }
+                await self?.showBanner(Self.keySaveFailedMessage)
+            }
+        }
+    }
+
+    /// Espera as gravações na fila (testes).
+    func keyWritesFinished() async {
+        while let task = keyWrite {
+            await task.value
+            if keyWrite == task { return }
+        }
     }
 
     private func open(host: String, key: String, epoch gen: Int) async -> TVClient? {
@@ -269,7 +336,7 @@ public final class TVModel {
                 await c.close()
                 return nil
             }
-            if newKey != key { try? keyStore.save(newKey); cachedKey = .some(newKey) }
+            if newKey != key { storeKey(newKey) }
             if client !== c { dropClient() }
             client = c
             status = .ready
@@ -350,7 +417,10 @@ public final class TVModel {
             settingsStore.update { $0.tvHost = target }
         }
 
-        var key = status == .keyRejected ? nil : await loadKey()
+        keyDenied = false
+        var key: String?
+        if status != .keyRejected, case .found(let found) = await loadKey() { key = found }
+        guard gen == epoch else { return }
         while true {
             status = key == nil ? .pairing : .connecting
             let c = makeClient(target, key)
@@ -362,12 +432,7 @@ public final class TVModel {
                     await c.close()
                     return
                 }
-                do {
-                    try keyStore.save(newKey)
-                    cachedKey = .some(newKey)
-                } catch {
-                    showBanner("Não deu para salvar a chave da TV no Keychain.")
-                }
+                storeKey(newKey)
                 if client !== c { dropClient() }
                 client = c
                 status = .ready
@@ -467,9 +532,10 @@ public final class TVModel {
         stepperTask?.cancel()
         pendingVolume = nil
         stepperBaseline = nil
-        try? keyStore.clear()
+        // Uma leitura em andamento pode migrar a chave antiga: apagar só depois dela.
+        let pendingLoad = keyLoad
         keyLoad = nil
-        cachedKey = .some(nil)
+        storeKey(nil, after: pendingLoad)
         settingsStore.update {
             $0.tvHost = nil
             $0.tvMACs = []
@@ -657,6 +723,12 @@ public final class TVModel {
             self?.banner = nil
         }
     }
+}
+
+/// Resultado da leitura da chave: achada (ou `nil`, sem chave) ou recusada pelo Keychain.
+enum KeyRead: Sendable {
+    case found(String?)
+    case denied
 }
 
 /// Leva o `TVKeyStore` para a tarefa de leitura. O Keychain do sistema pode ser usado de
