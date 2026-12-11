@@ -28,7 +28,10 @@ public struct TVKeyStore {
         try backend.write(service: Self.service, value: k)
     }
 
-    /// Esquece a chave (grava o item vazio, para não migrar o antigo de novo).
+    /// Esquece a chave. Grava o item próprio vazio em vez de apagar por dois motivos:
+    /// o `KeychainBackend` não tem operação de apagar, e o item vazio marca que a migração
+    /// já aconteceu. Sem ele, `load()` copiaria de novo a chave antiga (`armac-tv-client-key`),
+    /// e "esquecer a TV" traria de volta uma chave que a TV talvez já recuse.
     public func clear() throws {
         try backend.write(service: Self.service, value: "")
     }

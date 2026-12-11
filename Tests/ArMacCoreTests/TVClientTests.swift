@@ -156,3 +156,80 @@ private func makeClient(_ socket: FakeTVSocket, key: String? = "K1",
     #expect(payloads[3]["id"]?.string == "app.a")
     #expect(payloads[4]["inputId"]?.string == "HDMI_1")
 }
+
+// MARK: Fix round 1
+
+@Test func concurrentRequestsAnsweredInReverseOrder() async throws {
+    let socket = FakeTVSocket(reply: tvScript { id, _, _ in
+        id == "2" ? [tvResponse("2", ["n": .number(2)]), tvResponse("1", ["n": .number(1)])] : []
+    })
+    let (client, _) = makeClient(socket)
+    _ = try await client.connect()
+    async let first = client.request("ssap://a/one")
+    try await Task.sleep(for: .milliseconds(20))
+    async let second = client.request("ssap://a/two")
+    let (a, b) = try await (first, second)
+    #expect(a["n"]?.int == 1)
+    #expect(b["n"]?.int == 2)
+}
+
+@Test func concurrentFirstButtonsOpenOneControlSocket() async throws {
+    let socket = FakeTVSocket(reply: tvScript { id, _, _ in
+        [tvResponse(id, ["returnValue": .bool(true),
+                         "socketPath": .string("wss://192.0.2.10:3001/resources/abc/netinput.pointer.sock")])]
+    })
+    let (client, factory) = makeClient(socket)
+    _ = try await client.connect()
+    async let one: Void = client.button(.up)
+    async let two: Void = client.button(.down)
+    _ = try await (one, two)
+    #expect(factory.opened.filter { $0.path.hasPrefix("/resources") }.count == 1)
+    #expect(Set(factory.pointer.sent) == ["type:button\nname:UP\n\n", "type:button\nname:DOWN\n\n"])
+}
+
+@Test func closeDuringConnectLeavesNoSocket() async throws {
+    let silent = FakeTVSocket()
+    let (client, _) = makeClient(silent, connectTimeout: .seconds(5))
+    let connecting = Task { try await client.connect() }
+    try await Task.sleep(for: .milliseconds(50))
+    let start = ContinuousClock.now
+    await client.close()
+    await #expect(throws: TVError.notConnected) { try await connecting.value }
+    #expect(ContinuousClock.now - start < .seconds(1))
+    #expect(silent.isClosed)
+    await #expect(throws: TVError.notConnected) { try await client.request("ssap://x/y") }
+}
+
+@Test func cancelledRequestReturnsQuickly() async throws {
+    let socket = FakeTVSocket(reply: tvScript { _, _, _ in [] })
+    let (client, _) = makeClient(socket, requestTimeout: .seconds(5))
+    _ = try await client.connect()
+    let waiting = Task { try await client.request("ssap://x/y") }
+    try await Task.sleep(for: .milliseconds(30))
+    let start = ContinuousClock.now
+    waiting.cancel()
+    await #expect(throws: CancellationError.self) { try await waiting.value }
+    #expect(ContinuousClock.now - start < .seconds(1))
+}
+
+@Test func pairingDeadlineIsTotalNotPerMessage() async throws {
+    // A TV manda uma mensagem sem fim a cada 30 ms; o prazo total (1 s) tem de valer.
+    let socket = FakeTVSocket { _ in [tvResponse("register_0", ["pairingType": .string("PROMPT")])] }
+    let (client, _) = makeClient(socket, key: nil)
+    let pump = Task {
+        while !Task.isCancelled {
+            socket.push([tvResponse("noise", [:])])
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+    defer { pump.cancel() }
+    let start = ContinuousClock.now
+    await #expect(throws: TVError.timedOut) { try await client.connect() }
+    #expect(ContinuousClock.now - start < .seconds(2))
+}
+
+@Test func trustDelegateMatchesHostIgnoringCase() {
+    let delegate = TVTrustDelegate(host: "MyTV.local")
+    #expect(delegate.matches("mytv.local"))
+    #expect(!delegate.matches("other.local"))
+}

@@ -25,8 +25,15 @@ final class URLSessionTVSocket: TVSocket, @unchecked Sendable {
         try await task.send(.string(text))
     }
 
+    /// Cancelar a espera fecha o canal (o prazo de `deadline` e o `close` do cliente dependem disso).
     func receive() async throws -> String {
-        switch try await task.receive() {
+        let task = self.task
+        let message = try await withTaskCancellationHandler {
+            try await task.receive()
+        } onCancel: {
+            task.cancel(with: .goingAway, reason: nil)
+        }
+        switch message {
         case .string(let text): return text
         case .data(let data): return String(decoding: data, as: UTF8.self)
         @unknown default: return ""
@@ -42,7 +49,9 @@ public final class URLSessionTVSocketFactory: TVSocketFactory, @unchecked Sendab
 
     public init(host: String) {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 3
+        // Prazo alto: um WebSocket parado (ou a espera de 60 s do pareamento) não pode cair.
+        // O prazo de conexão (3 s) fica no `TVClient`.
+        config.timeoutIntervalForRequest = 600
         session = URLSession(configuration: config, delegate: TVTrustDelegate(host: host), delegateQueue: nil)
     }
 
@@ -59,10 +68,15 @@ final class TVTrustDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegat
 
     init(host: String) { self.host = host }
 
+    /// Compara o host sem diferenciar maiúsculas.
+    func matches(_ challengeHost: String) -> Bool {
+        challengeHost.caseInsensitiveCompare(host) == .orderedSame
+    }
+
     func disposition(for challenge: URLAuthenticationChallenge) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              space.host == host, let trust = space.serverTrust else {
+              matches(space.host), let trust = space.serverTrust else {
             return (.performDefaultHandling, nil)
         }
         return (.useCredential, URLCredential(trust: trust))

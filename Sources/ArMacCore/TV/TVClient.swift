@@ -40,10 +40,20 @@ public actor TVClient {
     private let requestTimeout: Duration
 
     private var socket: TVSocket?
+    /// Socket aberto por um `connect` em andamento (para `close` interromper a espera).
+    private var connecting: TVSocket?
     private var pointer: TVSocket?
+    private var pointerOpening: Task<TVSocket, Error>?
     private var reader: Task<Void, Never>?
-    private var pending: [String: CheckedContinuation<[String: JSONValue], Error>] = [:]
+    private var pending: [String: Pending] = [:]
     private var nextID = 1
+    /// Sobe a cada `connect` e `close`; um trabalho que volta de um `await` com outro valor é velho.
+    private var generation = 0
+
+    private struct Pending {
+        let continuation: CheckedContinuation<[String: JSONValue], Error>
+        let timer: Task<Void, Never>
+    }
 
     public init(host: String, clientKey: String?, factory: TVSocketFactory,
                 connectTimeout: Duration = .seconds(3),
@@ -57,39 +67,65 @@ public actor TVClient {
         self.requestTimeout = requestTimeout
     }
 
+    deinit {
+        reader?.cancel()
+        pointerOpening?.cancel()
+        connecting?.close()
+        socket?.close()
+        pointer?.close()
+    }
+
     // MARK: Registro
 
     /// Abre a conexão e registra o app. Devolve a chave (nova ou a mesma).
     public func connect() async throws -> String {
         close()
+        let gen = generation
         guard let url = URL(string: "wss://\(host):\(Self.port)") else { throw TVError.unreachable }
         let socket: TVSocket
-        let first: String
         do {
             socket = try await factory.open(url)
         } catch {
+            try checkGeneration(gen, nil)
             throw TVError.unreachable
         }
+        try checkGeneration(gen, socket)
+        connecting = socket
+        defer { if connecting === socket { connecting = nil } }
+
+        let first: String
         do {
             try await socket.send(registerMessage())
+            try checkGeneration(gen, socket)
             first = try await deadline(connectTimeout, TVError.unreachable) { try await socket.receive() }
         } catch {
+            try checkGeneration(gen, socket)
             socket.close()
             throw TVError.unreachable
         }
+        try checkGeneration(gen, socket)
         do {
-            let key = try await finishRegistration(socket, first: first)
+            let key = try await finishRegistration(socket, first: first, generation: gen)
+            try checkGeneration(gen, socket)
             clientKey = key
-            self.socket = socket
             startReader(socket)
             return key
         } catch {
             socket.close()
+            try checkGeneration(gen, nil)
             throw error
         }
     }
 
-    private func finishRegistration(_ socket: TVSocket, first: String) async throws -> String {
+    /// Se outro `connect`/`close` aconteceu durante a espera, fecha o socket local e lança `.notConnected`.
+    private func checkGeneration(_ gen: Int, _ local: TVSocket?) throws {
+        guard gen != generation else { return }
+        local?.close()
+        throw TVError.notConnected
+    }
+
+    private func finishRegistration(_ socket: TVSocket, first: String, generation gen: Int) async throws -> String {
+        let end = ContinuousClock.now + pairingTimeout
         var text = first
         while true {
             let msg = Self.decode(text)
@@ -106,7 +142,15 @@ public actor TVClient {
                     break // "response" com pairingType PROMPT: o aviso está na TV.
                 }
             }
-            text = try await deadline(pairingTimeout, TVError.timedOut) { try await socket.receive() }
+            let remaining = end - ContinuousClock.now
+            guard remaining > .zero else { throw TVError.timedOut }
+            do {
+                text = try await deadline(remaining, TVError.timedOut) { try await socket.receive() }
+            } catch {
+                try checkGeneration(gen, socket)
+                throw error is TVError ? error : TVError.unreachable
+            }
+            try checkGeneration(gen, socket)
         }
     }
 
@@ -134,23 +178,32 @@ public actor TVClient {
         let text = Self.encode(["type": .string("request"), "id": .string(id),
                                 "uri": .string(uri), "payload": .object(payload)])
         let timeout = requestTimeout
-        return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
-            Task {
-                do { try await socket.send(text) } catch { self.resolve(id, .failure(TVError.unreachable)) }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let timer = Task {
+                    guard (try? await Task.sleep(for: timeout)) != nil else { return }
+                    self.resolve(id, .failure(TVError.timedOut))
+                }
+                pending[id] = Pending(continuation: continuation, timer: timer)
+                Task {
+                    do { try await socket.send(text) } catch { self.resolve(id, .failure(TVError.unreachable)) }
+                }
             }
-            Task {
-                try? await Task.sleep(for: timeout)
-                self.resolve(id, .failure(TVError.timedOut))
-            }
+        } onCancel: {
+            Task { await self.resolve(id, .failure(CancellationError())) }
         }
     }
 
     private func resolve(_ id: String, _ result: Result<[String: JSONValue], Error>) {
-        pending.removeValue(forKey: id)?.resume(with: result)
+        guard let entry = pending.removeValue(forKey: id) else { return }
+        entry.timer.cancel()
+        entry.continuation.resume(with: result)
     }
 
     private func startReader(_ socket: TVSocket) {
+        reader?.cancel()
+        if let old = self.socket, old !== socket { old.close() }
+        self.socket = socket
         reader = Task { [weak self] in
             while !Task.isCancelled {
                 do {
@@ -192,7 +245,10 @@ public actor TVClient {
     private func failPending(_ error: Error) {
         let all = pending
         pending.removeAll()
-        for continuation in all.values { continuation.resume(throwing: error) }
+        for entry in all.values {
+            entry.timer.cancel()
+            entry.continuation.resume(throwing: error)
+        }
     }
 
     // MARK: Controle
@@ -200,35 +256,68 @@ public actor TVClient {
     /// Aperta um botão do controle remoto (abre o socket do controle na primeira vez).
     public func button(_ name: TVButton) async throws {
         let text = "type:button\nname:\(name.rawValue)\n\n"
+        let first = try await pointerSocket()
+        do {
+            try await first.send(text)
+            return
+        } catch {
+            // O socket do controle pode ter caído: abre de novo uma vez.
+            if pointer === first { pointer = nil }
+            first.close()
+        }
         do {
             try await pointerSocket().send(text)
         } catch let error as TVError {
             throw error
         } catch {
-            // O socket do controle pode ter caído: abre de novo uma vez.
-            pointer?.close()
-            pointer = nil
-            try await pointerSocket().send(text)
+            throw TVError.unreachable
         }
     }
 
     private func pointerSocket() async throws -> TVSocket {
         if let pointer { return pointer }
-        let answer = try await request("ssap://com.webos.service.networkinput/getPointerInputSocket")
-        guard let path = answer["socketPath"]?.string, let url = URL(string: path) else {
-            throw TVError.command("sem socketPath")
+        let gen = generation
+        let opening: Task<TVSocket, Error>
+        if let inFlight = pointerOpening {
+            opening = inFlight
+        } else {
+            opening = Task { try await self.openPointer() }
+            pointerOpening = opening
         }
-        let opened = try await factory.open(url)
+        let opened: TVSocket
+        do {
+            opened = try await opening.value
+        } catch {
+            if pointerOpening == opening { pointerOpening = nil }
+            if gen != generation { throw TVError.notConnected }
+            throw error is TVError ? error : TVError.unreachable
+        }
+        try checkGeneration(gen, opened)
+        if pointerOpening == opening { pointerOpening = nil }
+        if let pointer { return pointer }
         pointer = opened
         return opened
     }
 
+    private func openPointer() async throws -> TVSocket {
+        let answer = try await request("ssap://com.webos.service.networkinput/getPointerInputSocket")
+        guard let path = answer["socketPath"]?.string, let url = URL(string: path) else {
+            throw TVError.command("sem socketPath")
+        }
+        return try await factory.open(url)
+    }
+
     /// Fecha as conexões e falha os pedidos pendentes.
     public func close() {
+        generation += 1
         reader?.cancel()
         reader = nil
+        connecting?.close()
+        connecting = nil
         socket?.close()
         socket = nil
+        pointerOpening?.cancel()
+        pointerOpening = nil
         pointer?.close()
         pointer = nil
         failPending(TVError.notConnected)
@@ -268,31 +357,17 @@ public enum TVCommand: Equatable, Sendable {
     }
 }
 
-/// Corre `operation` com prazo; ao vencer, lança `timeoutError` sem esperar a operação.
-func deadline<T>(_ limit: Duration, _ timeoutError: Error,
-                 _ operation: @escaping () async throws -> T) async throws -> T {
-    let gate = OnceGate<T>()
-    return try await withCheckedThrowingContinuation { continuation in
-        gate.continuation = continuation
-        Task {
-            do { gate.finish(.success(try await operation())) } catch { gate.finish(.failure(error)) }
+/// Corre `operation` com prazo; ao vencer, lança `timeoutError` e cancela a operação.
+func deadline<T: Sendable>(_ limit: Duration, _ timeoutError: Error,
+                           _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask { try await operation() }
+        group.addTask {
+            try await Task.sleep(for: limit)
+            throw timeoutError
         }
-        Task {
-            try? await Task.sleep(for: limit)
-            gate.finish(.failure(timeoutError))
-        }
-    }
-}
-
-private final class OnceGate<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    var continuation: CheckedContinuation<T, Error>?
-
-    func finish(_ result: Result<T, Error>) {
-        let c: CheckedContinuation<T, Error>? = lock.withLock {
-            defer { continuation = nil }
-            return continuation
-        }
-        c?.resume(with: result)
+        defer { group.cancelAll() }
+        guard let result = try await group.next() else { throw timeoutError }
+        return result
     }
 }

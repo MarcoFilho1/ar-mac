@@ -8,7 +8,12 @@ public enum TVDiscovery {
 
     /// Devolve o IP da primeira TV que responde, ou `nil` ao fim do prazo.
     public static func find(timeout: TimeInterval = 3) async -> String? {
-        await Task.detached { search(timeout: timeout) }.value
+        // O `poll` bloqueia: roda numa fila do sistema, fora do pool cooperativo.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: search(timeout: timeout))
+            }
+        }
     }
 
     /// Lê o IP do cabeçalho `LOCATION: http://<ip>:1975/` de uma resposta SSDP.
@@ -45,7 +50,9 @@ public enum TVDiscovery {
             let remaining = end.timeIntervalSinceNow
             guard remaining > 0 else { return nil }
             var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard poll(&pfd, 1, Int32(remaining * 1000)) > 0 else { return nil }
+            let ready = poll(&pfd, 1, Int32(remaining * 1000))
+            if ready < 0, errno == EINTR { continue }
+            guard ready > 0 else { return nil }
             let n = recv(fd, &buffer, buffer.count, 0)
             guard n > 0 else { continue }
             if let ip = ip(fromResponse: String(decoding: buffer[0..<n], as: UTF8.self)) { return ip }

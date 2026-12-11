@@ -52,3 +52,8 @@ private final class FakeKeychain: KeychainBackend, @unchecked Sendable {
     #expect(store.load() == nil)
     #expect(TVKeyStore(backend: FakeKeychain([:])).load() == nil)
 }
+
+@Test func magicPacketRejectsSignedOctets() {
+    #expect(WakeOnLAN.packet(mac: "+A:BB:CC:00:00:01") == nil)
+    #expect(WakeOnLAN.packet(mac: "AA:BB:CC:00:00:-1") == nil)
+}
