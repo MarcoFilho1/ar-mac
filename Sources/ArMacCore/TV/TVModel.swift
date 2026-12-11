@@ -57,6 +57,10 @@ public final class TVModel {
 
     @ObservationIgnored private let settingsStore: SettingsStore
     @ObservationIgnored private let keyStore: TVKeyStore
+    /// Chave lida uma vez, fora da thread principal. O Keychain pode mostrar um aviso
+    /// e travar quem lê até a pessoa responder; na thread principal isso congelava o menu.
+    @ObservationIgnored private var cachedKey: String??
+    @ObservationIgnored private var keyLoad: Task<String?, Never>?
     @ObservationIgnored private let clock: any Clock<Duration>
     /// Começa a medir o tempo no relógio injetado; a função devolvida diz quanto passou.
     @ObservationIgnored private let startStopwatch: () -> () -> Duration
@@ -103,7 +107,8 @@ public final class TVModel {
         let s = settings.load()
         host = s.tvHost
         macs = s.tvMACs
-        // A chave só é lida ao conectar (o Keychain pode pedir permissão).
+        // A chave é lida já na abertura, fora da thread principal: se o Keychain pedir
+        // permissão, o aviso aparece com o menu fechado e o app continua respondendo.
         status = s.tvHost == nil ? .notSetUp : .connecting
         screenFeed = TVScreenFeed(clock: clock)
         screenFeed.canRun = { [weak self] in self?.status == .ready && self?.state?.isOn == true }
@@ -111,6 +116,7 @@ public final class TVModel {
             guard let c = self?.client else { throw TVError.notConnected }
             return try await c.capture(width: width, height: height)
         }
+        if s.tvHost != nil { Task { [weak self] in _ = await self?.loadKey() } }
     }
 
     /// Modo demonstração: TV falsa em memória, sem rede.
@@ -226,7 +232,7 @@ public final class TVModel {
         if let connectTask { return await connectTask.value }
         // Durante o pareamento a conexão é dele; o status também.
         guard !isPairing, status != .keyRejected else { return nil }
-        guard let host, let key = keyStore.load() else {
+        guard let host, let key = await loadKey() else {
             status = .notSetUp
             return nil
         }
@@ -241,6 +247,20 @@ public final class TVModel {
         return c
     }
 
+    /// Lê a chave uma vez, numa tarefa fora da thread principal; chamadas ao mesmo tempo
+    /// esperam a mesma leitura.
+    private func loadKey() async -> String? {
+        if let cachedKey { return cachedKey }
+        if keyLoad == nil {
+            let box = KeyStoreBox(store: keyStore)
+            keyLoad = Task.detached { box.store.load() }
+        }
+        guard let task = keyLoad else { return nil }
+        let key = await task.value
+        if keyLoad == task, cachedKey == nil { cachedKey = .some(key) }
+        return cachedKey ?? key
+    }
+
     private func open(host: String, key: String, epoch gen: Int) async -> TVClient? {
         let c = makeClient(host, key)
         do {
@@ -249,7 +269,7 @@ public final class TVModel {
                 await c.close()
                 return nil
             }
-            if newKey != key { try? keyStore.save(newKey) }
+            if newKey != key { try? keyStore.save(newKey); cachedKey = .some(newKey) }
             if client !== c { dropClient() }
             client = c
             status = .ready
@@ -330,7 +350,7 @@ public final class TVModel {
             settingsStore.update { $0.tvHost = target }
         }
 
-        var key = status == .keyRejected ? nil : keyStore.load()
+        var key = status == .keyRejected ? nil : await loadKey()
         while true {
             status = key == nil ? .pairing : .connecting
             let c = makeClient(target, key)
@@ -344,6 +364,7 @@ public final class TVModel {
                 }
                 do {
                     try keyStore.save(newKey)
+                    cachedKey = .some(newKey)
                 } catch {
                     showBanner("Não deu para salvar a chave da TV no Keychain.")
                 }
@@ -447,6 +468,8 @@ public final class TVModel {
         pendingVolume = nil
         stepperBaseline = nil
         try? keyStore.clear()
+        keyLoad = nil
+        cachedKey = .some(nil)
         settingsStore.update {
             $0.tvHost = nil
             $0.tvMACs = []
@@ -635,3 +658,7 @@ public final class TVModel {
         }
     }
 }
+
+/// Leva o `TVKeyStore` para a tarefa de leitura. O Keychain do sistema pode ser usado de
+/// qualquer thread, e a chave falsa dos testes tem trava própria.
+private struct KeyStoreBox: @unchecked Sendable { let store: TVKeyStore }
