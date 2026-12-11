@@ -1,3 +1,4 @@
+import AppKit
 import ArMacCore
 import Observation
 import SwiftUI
@@ -67,17 +68,9 @@ struct TVHeaderView: View {
     let tv: TVModel
 
     private var state: TVState? { tv.state }
-    private var ready: Bool { tv.status == .ready }
-    /// Ligada, ou ligando por Wake-on-LAN.
-    private var shownOn: Bool { state?.isOn == true || tv.isWaking }
-    private var controlsEnabled: Bool { ready && state?.isOn == true }
-
-    /// Desligar: com a TV pronta. Ligar: Wake-on-LAN, só com MAC salvo.
-    private var powerEnabled: Bool {
-        if tv.isWaking { return false }
-        if state?.isOn == true { return ready }
-        return tv.canPowerOn && [.ready, .unreachable, .connecting].contains(tv.status)
-    }
+    private var shownOn: Bool { tv.shownOn }
+    private var controlsEnabled: Bool { tv.controlsEnabled }
+    private var powerEnabled: Bool { tv.powerEnabled }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -100,7 +93,7 @@ struct TVHeaderView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 Spacer()
-                volume
+                TVVolumeControl(tv: tv)
             }
             .opacity(controlsEnabled ? 1 : 0.4)
             .disabled(!controlsEnabled)
@@ -110,10 +103,15 @@ struct TVHeaderView: View {
         .padding(.bottom, 6)
         .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private var volume: some View {
-        let muted = state?.muted ?? false
-        let level = state?.volume
+/// Sem som, −, número (rola como a temperatura) e + (menu e janela).
+struct TVVolumeControl: View {
+    let tv: TVModel
+
+    var body: some View {
+        let muted = tv.state?.muted ?? false
+        let level = tv.state?.volume
         return HStack(spacing: 6) {
             StepButton(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                        label: muted ? "Ativar som" : "Sem som") { tv.setMute(!muted) }
@@ -133,8 +131,22 @@ struct TVHeaderView: View {
     }
 }
 
+extension TVModel {
+    /// Ligada, ou ligando por Wake-on-LAN.
+    var shownOn: Bool { state?.isOn == true || isWaking }
+    /// Volume, controle, apps e entradas: só com a TV pronta e ligada.
+    var controlsEnabled: Bool { status == .ready && state?.isOn == true }
+
+    /// Desligar: com a TV pronta. Ligar: Wake-on-LAN, só com MAC salvo.
+    var powerEnabled: Bool {
+        if isWaking { return false }
+        if state?.isOn == true { return status == .ready }
+        return canPowerOn && [.ready, .unreachable, .connecting].contains(status)
+    }
+}
+
 /// Dica no ponteiro só quando falta o MAC para ligar a TV.
-private struct NoMACHelp: ViewModifier {
+struct NoMACHelp: ViewModifier {
     let show: Bool
 
     func body(content: Content) -> some View {
@@ -159,8 +171,6 @@ struct TVNoMACHint: View {
 /// Controle da aba TV: círculo com setas e OK no meio; à direita, Voltar, Início, Play/Pausa e Config.
 struct TVRemoteView: View {
     let tv: TVModel
-    /// A TV não diz se está tocando: o botão alterna, começando por pausar.
-    @State private var nextIsPause = true
 
     private var enabled: Bool { tv.status == .ready && tv.state?.isOn == true }
 
@@ -175,8 +185,7 @@ struct TVRemoteView: View {
                 }
                 GridRow {
                     RemoteTile(label: "Play/Pausa") { Image(systemName: "playpause.fill") } action: {
-                        tv.press(nextIsPause ? .pause : .play)
-                        nextIsPause.toggle()
+                        tv.playPause()
                     }
                     RemoteTile(label: "Configurações") { Text("Config.") } action: { tv.press(.menu) }
                 }
@@ -193,6 +202,16 @@ struct TVRemoteView: View {
     }
 
     private var dpad: some View {
+        TVDPad(tv: tv, size: 112)
+    }
+}
+
+/// Círculo com as setas e o OK no meio (menu e janela).
+struct TVDPad: View {
+    let tv: TVModel
+    let size: CGFloat
+
+    var body: some View {
         ZStack {
             Circle().fill(Color.primary.opacity(0.07))
             VStack {
@@ -209,7 +228,7 @@ struct TVRemoteView: View {
             .padding(.horizontal, 4)
             OKKey { tv.press(.enter) }
         }
-        .frame(width: 112, height: 112)
+        .frame(width: size, height: size)
     }
 }
 
@@ -259,7 +278,7 @@ private struct OKKey: View {
 }
 
 /// Botão da grade 2×2 ao lado do círculo.
-private struct RemoteTile<Content: View>: View {
+struct RemoteTile<Content: View>: View {
     let label: String
     @ViewBuilder var content: Content
     let action: () -> Void
@@ -279,5 +298,70 @@ private struct RemoteTile<Content: View>: View {
         .accessibilityLabel(label)
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.12), value: hover)
+    }
+}
+
+/// Imagem da tela da TV decodificada uma vez por JPEG novo (o corpo da vista roda mais vezes).
+@MainActor
+final class TVScreenImageCache {
+    private var data: Data?
+    private var image: NSImage?
+
+    func image(for data: Data?) -> NSImage? {
+        guard let data else { return nil }
+        if data != self.data {
+            self.data = data
+            image = NSImage(data: data)
+        }
+        return image
+    }
+}
+
+/// Miniatura 16:9 da tela da TV na aba TV do menu. Clique abre a janela na seção TV.
+struct TVScreenThumbnail: View {
+    /// Largura do menu menos as margens das linhas.
+    static let width = MenuHeaderView.width - 28
+    let tv: TVModel
+    let open: () -> Void
+    @State private var cache = TVScreenImageCache()
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: open) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.85))
+                if let image = cache.image(for: tv.screen) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(16 / 9, contentMode: .fill)
+                        .transition(.opacity)
+                } else if !tv.screenUnavailable {
+                    ProgressView().controlSize(.small).tint(.white)
+                }
+                if tv.screenUnavailable {
+                    Text(TVModel.screenUnavailableMessage)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.black.opacity(0.55)))
+                }
+            }
+            .frame(width: Self.width, height: Self.width * 9 / 16)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(hover ? 0.35 : 0.12), lineWidth: 0.5))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Tela da TV")
+        .accessibilityHint("Abre a tela da TV na janela")
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.12), value: hover)
+        .animation(.easeInOut(duration: 0.2), value: tv.screen == nil)
+        .padding(.horizontal, 14)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
+        .frame(minWidth: MenuHeaderView.width, maxWidth: .infinity)
     }
 }

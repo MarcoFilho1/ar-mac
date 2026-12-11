@@ -29,8 +29,8 @@ public final class TVModel {
 
     public static let noMACMessage = "Pareie a TV com ela ligada para poder ligá-la pelo Mac."
 
-    public private(set) var state: TVState?
-    public private(set) var status: TVStatus
+    public private(set) var state: TVState? { didSet { screenFeed.update() } }
+    public private(set) var status: TVStatus { didSet { screenFeed.update() } }
     public private(set) var banner: String?
     /// Wake-on-LAN enviado; esperando a TV responder.
     public private(set) var isWaking = false
@@ -41,6 +41,19 @@ public final class TVModel {
 
     /// Ligar pelo Mac só funciona com um MAC salvo.
     public var canPowerOn: Bool { !macs.isEmpty }
+
+    public static let screenUnavailableMessage = "Tela indisponível"
+    /// Última imagem da tela da TV (JPEG, só em memória).
+    public var screen: Data? { screenFeed.image }
+    public var screenUpdatedAt: Date? { screenFeed.updatedAt }
+    /// Três capturas seguidas falharam (app que bloqueia a captura): mostrar "Tela indisponível".
+    public var screenUnavailable: Bool { screenFeed.unavailable }
+    /// O laço de captura está rodando.
+    public var isCapturingScreen: Bool { screenFeed.isRunning }
+
+    @ObservationIgnored private let screenFeed: TVScreenFeed
+    /// A TV não diz se está tocando: Play/Pausa alterna, começando por pausar.
+    @ObservationIgnored private var nextIsPause = true
 
     @ObservationIgnored private let settingsStore: SettingsStore
     @ObservationIgnored private let keyStore: TVKeyStore
@@ -92,6 +105,12 @@ public final class TVModel {
         macs = s.tvMACs
         // A chave só é lida ao conectar (o Keychain pode pedir permissão).
         status = s.tvHost == nil ? .notSetUp : .connecting
+        screenFeed = TVScreenFeed(clock: clock)
+        screenFeed.canRun = { [weak self] in self?.status == .ready && self?.state?.isOn == true }
+        screenFeed.capture = { [weak self] width, height in
+            guard let c = self?.client else { throw TVError.notConnected }
+            return try await c.capture(width: width, height: height)
+        }
     }
 
     /// Modo demonstração: TV falsa em memória, sem rede.
@@ -151,6 +170,14 @@ public final class TVModel {
             self.connectTask = nil
             self.dropClient()
         }
+    }
+
+    // MARK: - Tela
+
+    /// Liga ou desliga a captura da tela para um lugar (menu ou janela).
+    /// O laço só roda com algum lugar olhando e a TV pronta e ligada.
+    public func watchScreen(_ place: TVScreenPlace, _ on: Bool) {
+        screenFeed.watch(place, on)
     }
 
     // MARK: - Leitura
@@ -489,6 +516,14 @@ public final class TVModel {
     @discardableResult
     public func press(_ button: TVButton) -> Task<Void, Never> {
         send(.button(button)) { _ in }
+    }
+
+    /// Play/Pausa: alterna entre PAUSE e PLAY (o menu e a janela usam o mesmo estado).
+    @discardableResult
+    public func playPause() -> Task<Void, Never> {
+        let button: TVButton = nextIsPause ? .pause : .play
+        nextIsPause.toggle()
+        return press(button)
     }
 
     private static func clampVolume(_ v: Int) -> Int { min(100, max(0, v)) }

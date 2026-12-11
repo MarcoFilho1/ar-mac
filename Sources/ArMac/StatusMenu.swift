@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Seção da janela completa (Task 11).
 enum WindowSection: String {
-    case energy, timers, presets, settings
+    case energy, timers, presets, tv, settings
 }
 
 /// Ícone na barra de menus e o menu (spec §6.1, opção 2).
@@ -65,6 +65,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     // Aba TV
     private let tvHeaderItem = NSMenuItem()
     private let tvHintItem = NSMenuItem()
+    /// Miniatura da tela da TV (some sem TV pronta e ligada).
+    private let tvScreenItem = NSMenuItem()
+    /// "Ver a tela da TV…" (⌘T): abre a janela na seção TV.
+    private let tvScreenLineItem = NSMenuItem()
     private let tvPromptItem = NSMenuItem()
     private let tvAppItem = NSMenuItem()
     private let tvAppMenu = NSMenu()
@@ -220,9 +224,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         quitItem.keyEquivalent = "q"
 
         for item in [tabsItem, headerItem, modeItem, fanItem, headerSeparator,
-                     tvHeaderItem, tvHintItem, tvPromptItem, tvAppItem, tvInputItem, tvRemoteItem,
+                     tvHeaderItem, tvHintItem, tvScreenItem, tvPromptItem, tvAppItem, tvInputItem, tvRemoteItem,
                      bannerItem, swingItem, timerItem, presetsItem,
-                     energyItem, lightItem, windowSeparator, openWindowItem, settingsItem,
+                     energyItem, lightItem, windowSeparator, tvScreenLineItem, openWindowItem, settingsItem,
                      tokenItem, tokenSeparator, quitItem, statusSeparator, statusLineItem] {
             menu.addItem(item)
         }
@@ -363,13 +367,19 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     // MARK: - Aba TV
 
     private var tvItems: [NSMenuItem] {
-        [tvHeaderItem, tvHintItem, tvPromptItem, tvAppItem, tvInputItem, tvRemoteItem]
+        [tvHeaderItem, tvHintItem, tvScreenItem, tvPromptItem, tvAppItem, tvInputItem, tvRemoteItem, tvScreenLineItem]
     }
 
     private func buildTVItems() {
         tvHeaderItem.view = fullWidth(NSHostingView(rootView: TVHeaderView(tv: tv)))
         tvHintItem.view = fullWidth(NSHostingView(rootView: TVNoMACHint()))
         tvHintItem.isEnabled = false
+        tvScreenItem.view = fullWidth(NSHostingView(rootView: TVScreenThumbnail(tv: tv) { [weak self] in
+            self?.openTVScreenFromView()
+        }))
+        configured(tvScreenLineItem, "Ver a tela da TV…", #selector(openTVScreen))
+        tvScreenLineItem.keyEquivalent = "t"
+        tvScreenLineItem.image = symbol("tv")
         configured(tvPromptItem, "", #selector(openSettings))
         tvAppMenu.autoenablesItems = false
         tvInputMenu.autoenablesItems = false
@@ -391,6 +401,8 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let controls = status == .ready && state?.isOn == true
 
         tvHeaderItem.isHidden = !paired
+        tvScreenItem.isHidden = !controls
+        tvScreenLineItem.isHidden = !paired
         tvHintItem.isHidden = !paired || tv.canPowerOn || state?.isOn == true || tv.isWaking
         tvPromptItem.isHidden = prompt == nil
         tvPromptItem.title = prompt ?? ""
@@ -596,6 +608,13 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     @objc private func openEnergy() { openWindow(.energy) }
     @objc private func openMain() { openWindow(.energy) }
     @objc private func openSettings() { openWindow(.settings) }
+    @objc private func openTVScreen() { openWindow(.tv) }
+
+    /// Clique na miniatura (vista dentro do menu): fecha o menu e depois abre a janela.
+    private func openTVScreenFromView() {
+        menu.cancelTracking()
+        DispatchQueue.main.async { [weak self] in self?.openWindow(.tv) }
+    }
     @objc private func quit() { NSApp.terminate(nil) }
 }
 

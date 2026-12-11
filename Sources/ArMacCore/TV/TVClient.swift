@@ -307,6 +307,38 @@ public actor TVClient {
         return try await factory.open(url)
     }
 
+    // MARK: Tela
+
+    /// Pede uma imagem da tela (`executeOneShot`) e baixa o `imageUri`.
+    /// Só baixa de URL do próprio host da TV; o download tem o mesmo prazo dos pedidos (5 s).
+    public func capture(width: Int, height: Int) async throws -> Data {
+        let answer = try await request("ssap://tv/executeOneShot", [
+            "path": .string("/tmp/capture.jpg"), "method": .string("DISPLAY"), "format": .string("JPG"),
+            "width": .number(Double(width)), "height": .number(Double(height)),
+        ])
+        guard let text = answer["imageUri"]?.string, let url = URL(string: text) else {
+            throw TVError.command("sem imageUri")
+        }
+        guard Self.isOwnImage(url, host: host) else { throw TVError.command("imageUri de outro host") }
+        let factory = self.factory
+        do {
+            return try await deadline(requestTimeout, TVError.timedOut) { try await factory.download(url) }
+        } catch let error as TVError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw TVError.command("download da imagem falhou")
+        }
+    }
+
+    /// A imagem precisa vir do próprio host da TV, por HTTP(S).
+    static func isOwnImage(_ url: URL, host: String) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let imageHost = url.host else { return false }
+        return imageHost.caseInsensitiveCompare(host) == .orderedSame
+    }
+
     /// Fecha as conexões e falha os pedidos pendentes.
     public func close() {
         generation += 1

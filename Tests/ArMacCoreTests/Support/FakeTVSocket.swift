@@ -67,6 +67,19 @@ final class FakeTVSocketFactory: TVSocketFactory, @unchecked Sendable {
         lock.withLock { _opened.append(url) }
         return url.path.hasPrefix("/resources") ? pointer : main
     }
+
+    private var _downloaded: [URL] = []
+    var downloaded: [URL] { lock.withLock { _downloaded } }
+    /// Resposta de cada download (imagem da tela). Padrão: bytes "IMG".
+    var image: (URL) throws -> Data = { _ in Data("IMG".utf8) }
+
+    func download(_ url: URL) async throws -> Data {
+        let handler: (URL) throws -> Data = lock.withLock {
+            _downloaded.append(url)
+            return image
+        }
+        return try handler(url)
+    }
 }
 
 /// Lê um texto JSON enviado pelo cliente.

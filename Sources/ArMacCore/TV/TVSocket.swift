@@ -7,9 +7,12 @@ public protocol TVSocket: AnyObject {
     func close()
 }
 
-/// Abre canais de texto com a TV.
+/// Abre canais de texto com a TV e baixa as imagens da tela dela.
 public protocol TVSocketFactory {
     func open(_ url: URL) async throws -> TVSocket
+    /// Baixa um arquivo da TV (a imagem da tela), com a mesma confiança no certificado.
+    /// Só em memória: nada vai para o disco.
+    func download(_ url: URL) async throws -> Data
 }
 
 /// Canal real: `URLSessionWebSocketTask`.
@@ -55,6 +58,7 @@ public final class URLSessionTVSocketFactory: TVSocketFactory, @unchecked Sendab
 
     public init(host: String) {
         let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
         // Prazo alto: um WebSocket parado (ou a espera de 60 s do pareamento) não pode cair.
         // O prazo de conexão (3 s) fica no `TVClient`.
         config.timeoutIntervalForRequest = 600
@@ -65,6 +69,18 @@ public final class URLSessionTVSocketFactory: TVSocketFactory, @unchecked Sendab
 
     public func open(_ url: URL) async throws -> TVSocket {
         URLSessionTVSocket(task: session.webSocketTask(with: url))
+    }
+
+    /// Mesma sessão (e mesmo delegate de confiança) do WebSocket. A sessão é efêmera e
+    /// `data(from:)` entrega os bytes em memória, sem cache em disco.
+    public func download(_ url: URL) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else {
+            throw URLError(.badServerResponse)
+        }
+        return data
     }
 }
 

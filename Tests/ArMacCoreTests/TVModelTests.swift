@@ -114,6 +114,7 @@ private final class FakeTVFactory: TVSocketFactory, @unchecked Sendable {
         if tv.failOpen { throw URLError(.cannotConnectToHost) }
         return tv.makeSocket()
     }
+    func download(_ url: URL) async throws -> Data { Data("IMG".utf8) }
 }
 
 private final class WakeRecorder: @unchecked Sendable {

@@ -6,17 +6,20 @@ import SwiftUI
 /// Seção aberta na janela (compartilhada entre o AppKit e o SwiftUI).
 @MainActor @Observable
 final class WindowNavigation {
-    var section: WindowSection = .energy
+    var section: WindowSection = .energy { didSet { onChange?() } }
+    /// Avisa o controlador da janela (a captura da tela só roda com a seção TV visível).
+    @ObservationIgnored var onChange: (() -> Void)?
 }
 
 extension WindowSection {
-    static let ordered: [WindowSection] = [.energy, .timers, .presets, .settings]
+    static let ordered: [WindowSection] = [.energy, .timers, .presets, .tv, .settings]
 
     var title: String {
         switch self {
         case .energy: return "Energia"
         case .timers: return "Timers"
         case .presets: return "Presets"
+        case .tv: return "TV"
         case .settings: return "Ajustes"
         }
     }
@@ -26,6 +29,7 @@ extension WindowSection {
         case .energy: return "bolt.fill"
         case .timers: return "timer"
         case .presets: return "sparkles"
+        case .tv: return "tv"
         case .settings: return "gearshape"
         }
     }
@@ -41,25 +45,44 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private let navigation = WindowNavigation()
     private var window: NSWindow?
 
+    private var isOpen = false
+
     init(model: AppModel, tvVisibility: TVVisibility) {
         self.model = model
         self.tvVisibility = tvVisibility
+        super.init()
+        navigation.onChange = { [weak self] in self?.updateScreenWatch() }
     }
 
     /// Janela aberta: consulta a cada 5 s, como com o menu aberto (o ar e a TV).
     func windowWillClose(_ notification: Notification) {
+        isOpen = false
         model.windowVisibility(false)
         tvVisibility.window = false
+        updateScreenWatch()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) { updateScreenWatch() }
+    func windowDidDeminiaturize(_ notification: Notification) { updateScreenWatch() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { updateScreenWatch() }
+
+    /// A tela da TV só é capturada com a seção TV na frente: janela aberta, não minimizada e visível.
+    private func updateScreenWatch() {
+        guard let window else { return }
+        tvVisibility.windowScreen = isOpen && navigation.section == .tv && !window.isMiniaturized
+            && window.occlusionState.contains(.visible)
     }
 
     func show(_ section: WindowSection) {
-        navigation.section = section
         let window = self.window ?? makeWindow()
         self.window = window
+        isOpen = true
+        navigation.section = section
         model.windowVisibility(true)
         tvVisibility.window = true
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
+        updateScreenWatch()
     }
 
     private func makeWindow() -> NSWindow {
@@ -102,20 +125,24 @@ struct MainWindowView: View {
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         .safeAreaInset(edge: .top, spacing: 0) {
-                            if let banner = model.banner { BannerStrip(text: banner) }
+                            if let banner { BannerStrip(text: banner) }
                         }
-                        .animation(.easeOut(duration: 0.2), value: model.banner)
+                        .animation(.easeOut(duration: 0.2), value: banner)
                 }
             }
         }
         .frame(minWidth: MainWindowController.size.width, minHeight: MainWindowController.size.height)
     }
 
+    /// Na seção TV, o aviso é o da TV; nas outras, o do ar.
+    private var banner: String? { navigation.section == .tv ? tv.banner : model.banner }
+
     @ViewBuilder private var detail: some View {
         switch navigation.section {
         case .energy: EnergyView(model: model, navigation: navigation)
         case .timers: TimersView(model: model)
         case .presets: PresetsView(model: model)
+        case .tv: TVView(tv: tv, navigation: navigation)
         case .settings: SettingsView(model: model, tv: tv)
         }
     }

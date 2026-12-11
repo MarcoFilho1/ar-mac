@@ -11,6 +11,8 @@ final class DemoTV: TVSocketFactory, @unchecked Sendable {
     private var volume = 12
     private var muted = false
     private var appID = "demo.app.a"
+    private var shotSize = (width: 640, height: 360)
+    private var frame = 0
 
     private static let apps: [(id: String, title: String)] = [
         ("demo.app.a", "YouTube"), ("demo.app.b", "Netflix"), ("demo.app.c", "Spotify"),
@@ -25,6 +27,19 @@ final class DemoTV: TVSocketFactory, @unchecked Sendable {
         let on = lock.withLock { isOn }
         guard on else { throw URLError(.cannotConnectToHost) }
         return DemoTVSocket { [weak self] text in self?.answer(text) ?? [] }
+    }
+
+    /// Imagem da tela gerada na hora. Demora como a TV real (~0,5 s), para o laço não girar solto.
+    func download(_ url: URL) async throws -> Data {
+        try await Task.sleep(for: .milliseconds(500))
+        let (size, count): ((width: Int, height: Int), Int) = lock.withLock {
+            self.frame += 1
+            return (self.shotSize, self.frame)
+        }
+        guard let data = DemoScreenImage.jpeg(width: size.width, height: size.height, frame: count) else {
+            throw URLError(.cannotDecodeContentData)
+        }
+        return data
     }
 
     private func answer(_ text: String) -> [String] {
@@ -66,6 +81,10 @@ final class DemoTV: TVSocketFactory, @unchecked Sendable {
                 appID = Self.inputs.first { $0.id == input }?.appID ?? appID
             case "ssap://system/turnOff":
                 isOn = false
+            case "ssap://tv/executeOneShot":
+                shotSize = (payload["width"]?.int ?? 640, payload["height"]?.int ?? 360)
+                return ["returnValue": .bool(true),
+                        "imageUri": .string("https://\(Self.host):3001/resources/demo/capture.jpg")]
             default:
                 break
             }
