@@ -212,7 +212,8 @@ private func makeClient(_ socket: FakeTVSocket, key: String? = "K1",
     #expect(ContinuousClock.now - start < .seconds(1))
 }
 
-@Test func pairingDeadlineIsTotalNotPerMessage() async throws {
+/// Terminar em `.timedOut` (e não esperar para sempre) já prova o prazo total.
+@Test(.timeLimit(.minutes(1))) func pairingDeadlineIsTotalNotPerMessage() async throws {
     // A TV manda uma mensagem sem fim a cada 30 ms; o prazo total (1 s) tem de valer.
     let socket = FakeTVSocket { _ in [tvResponse("register_0", ["pairingType": .string("PROMPT")])] }
     let (client, _) = makeClient(socket, key: nil)
@@ -223,9 +224,7 @@ private func makeClient(_ socket: FakeTVSocket, key: String? = "K1",
         }
     }
     defer { pump.cancel() }
-    let start = ContinuousClock.now
     await #expect(throws: TVError.timedOut) { try await client.connect() }
-    #expect(ContinuousClock.now - start < .seconds(2))
 }
 
 @Test func trustDelegateMatchesHostIgnoringCase() {

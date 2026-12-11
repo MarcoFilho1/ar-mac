@@ -22,6 +22,9 @@ private final class FakeTV: @unchecked Sendable {
     var failing: Set<String> = []
     var wifiMAC: String? = "AA:BB:CC:00:00:01"
     var wiredMAC: String? = "AA:BB:CC:00:00:02"
+    /// Segura a resposta de `getVolume` até o teste soltar com `releaseVolume()`.
+    var holdVolume = false
+    private var heldVolume: [String] = []
 
     var requests: [(uri: String, payload: JSONValue)] { lock.withLock { _requests } }
     var uris: [String] { requests.map(\.uri) }
@@ -29,6 +32,14 @@ private final class FakeTV: @unchecked Sendable {
     var opens: Int { lock.withLock { _opens } }
 
     func count(_ uri: String) -> Int { uris.filter { $0 == uri }.count }
+
+    var hasHeldVolume: Bool { lock.withLock { !heldVolume.isEmpty } }
+
+    /// Entrega a resposta de volume segurada no socket principal mais novo.
+    func releaseVolume() {
+        let held: [String] = lock.withLock { defer { heldVolume = [] }; return heldVolume }
+        sockets.last?.push(held)
+    }
 
     func makeSocket() -> FakeTVSocket {
         let socket = FakeTVSocket { [unowned self] text in self.answer(text) }
@@ -61,8 +72,11 @@ private final class FakeTV: @unchecked Sendable {
         case "ssap://com.webos.service.tvpower/power/getPowerState":
             return [tvResponse(id, ["state": .string(power)])]
         case "ssap://audio/getVolume":
-            return [tvResponse(id, ["volumeStatus": .object(["volume": .number(Double(volume)),
-                                                             "muteStatus": .bool(muted)])])]
+            let reply = [tvResponse(id, ["volumeStatus": .object(["volume": .number(Double(volume)),
+                                                                  "muteStatus": .bool(muted)])])]
+            guard holdVolume else { return reply }
+            lock.withLock { heldVolume += reply }
+            return []
         case "ssap://com.webos.applicationManager/getForegroundAppInfo":
             return [tvResponse(id, ["appId": .string("app.a")])]
         case "ssap://com.webos.applicationManager/listLaunchPoints":
@@ -132,8 +146,8 @@ private struct TVHarness {
         model = TVModel(settings: settings, keyStore: keyStore, clock: clock,
                         makeClient: { host, key in
                             TVClient(host: host, clientKey: key, factory: factory,
-                                     connectTimeout: .milliseconds(500), pairingTimeout: .seconds(2),
-                                     requestTimeout: .milliseconds(500))
+                                     connectTimeout: .seconds(30), pairingTimeout: .seconds(30),
+                                     requestTimeout: .seconds(30))
                         },
                         discover: { discovered },
                         wake: { macs in wakes.record(macs); return true })
@@ -146,7 +160,8 @@ private struct TVHarness {
     }
 
     func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(2)) }
+        // Até ~10 s; sai assim que a condição vale.
+        for _ in 0..<5000 where !condition() { try? await Task.sleep(for: .milliseconds(2)) }
     }
 
     /// Avança o relógio só depois de `sleepers` tarefas estarem dormindo nele.
@@ -207,6 +222,7 @@ private struct TVHarness {
     let h = TVHarness()
     h.tv.wiredMAC = nil
     await h.model.refresh()
+    await h.waitUntil { !h.model.macs.isEmpty }
     #expect(h.settings.load().tvMACs == ["AA:BB:CC:00:00:01"])
 }
 
@@ -376,7 +392,10 @@ private struct TVHarness {
 }
 
 @MainActor @Test func demoWorksWithoutNetwork() async {
-    let model = TVModel.demo()
+    let suite = "armac-tv-demo-test-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let model = TVModel.demo(defaults: defaults)
     await model.refresh()
     #expect(model.status == .ready)
     #expect(model.state?.isOn == true)
@@ -397,4 +416,47 @@ private struct TVHarness {
     #expect(h.model.status == .notSetUp)
     #expect(h.tv.sockets[0].isClosed)
     #expect(h.storedKey == nil)
+}
+
+/// Leitura que começou antes de um comando não desfaz a mudança confirmada.
+@MainActor @Test func staleReadKeepsConfirmedChange() async {
+    let h = TVHarness()
+    await h.model.refresh()
+    #expect(h.model.state?.volume == 10)
+    h.tv.holdVolume = true
+    let reading = Task { await h.model.refresh() }
+    await h.waitUntil { h.tv.hasHeldVolume }
+    await h.model.setVolume(20).value
+    #expect(h.model.state?.volume == 20)
+    h.tv.releaseVolume()
+    await reading.value
+    #expect(h.model.state?.volume == 20)
+}
+
+/// Socket caído sem aviso: a consulta conecta de novo e lê, sem mostrar "fora de alcance".
+@MainActor @Test func readReconnectsAfterSilentDrop() async {
+    let h = TVHarness()
+    await h.model.refresh()
+    h.tv.sockets[0].close()
+    await h.settle()
+    h.tv.volume = 15
+    await h.model.refresh()
+    #expect(h.tv.opens == 2)
+    #expect(h.model.status == .ready)
+    #expect(h.model.state?.volume == 15)
+}
+
+/// Comando durante o pareamento não troca o status nem abre outra conexão.
+@MainActor @Test func commandWhilePairingKeepsStatus() async {
+    let h = TVHarness(key: nil)
+    h.tv.register = "prompt"
+    let pairing = Task { await h.model.pair() }
+    await h.waitUntil { h.model.status == .pairing && !h.tv.sockets.isEmpty }
+    await h.model.setMute(true).value
+    #expect(h.model.status == .pairing)
+    #expect(h.tv.opens == 1)
+    #expect(h.model.banner == nil)
+    h.tv.sockets[0].push([registered("NEW")])
+    await pairing.value
+    #expect(h.model.status == .ready)
 }

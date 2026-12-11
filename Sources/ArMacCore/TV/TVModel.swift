@@ -58,6 +58,8 @@ public final class TVModel {
     @ObservationIgnored private var pairingClient: TVClient?
     @ObservationIgnored private var visible = false
     @ObservationIgnored private var commandsInFlight = 0
+    /// Sobe a cada mudança pedida pelo usuário: leitura que começou antes é velha e não sobrescreve a tela.
+    @ObservationIgnored private var stateRevision = 0
 
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var idleTask: Task<Void, Never>?
@@ -91,9 +93,10 @@ public final class TVModel {
     }
 
     /// Modo demonstração: TV falsa em memória, sem rede.
-    public static func demo() -> TVModel {
-        let suite = "dev.marcofilho.armac.demo-tv"
-        let store = SettingsStore(defaults: UserDefaults(suiteName: suite) ?? .standard)
+    /// `defaults` existe para os testes não gravarem na suíte do modo demonstração.
+    public static func demo(defaults: UserDefaults? = nil) -> TVModel {
+        let store = SettingsStore(defaults: defaults
+            ?? UserDefaults(suiteName: "dev.marcofilho.armac.demo-tv") ?? .standard)
         store.update {
             $0.tvHost = DemoTV.host
             $0.tvMACs = [DemoTV.mac]
@@ -130,7 +133,8 @@ public final class TVModel {
             await self?.refresh()
             while !Task.isCancelled {
                 do { try await clock.sleep(for: Self.openPollInterval) } catch { return }
-                await self?.refresh()
+                guard let self else { return }
+                await self.refresh()
             }
         }
     }
@@ -142,6 +146,7 @@ public final class TVModel {
             do { try await clock.sleep(for: Self.idleCloseDelay) } catch { return }
             guard let self, !self.visible else { return }
             self.epoch += 1
+            self.connectTask = nil
             self.dropClient()
         }
     }
@@ -154,19 +159,32 @@ public final class TVModel {
         await read(c)
     }
 
-    private func read(_ c: TVClient) async {
-        do {
-            var fresh = try await TVState.read(from: c)
-            guard client === c else { return }
-            status = .ready
-            // Com comando a caminho, a leitura pode estar velha: mantém o que a tela mostra.
-            guard commandsInFlight == 0 else { return }
-            if let pendingVolume { fresh.volume = pendingVolume }
-            state = fresh
-        } catch {
-            // Consulta cancelada (menu fechou no meio): a conexão continua boa.
-            guard client === c, !(error is CancellationError), !Task.isCancelled else { return }
-            handleConnectionError(error)
+    /// Lê o estado. Se o socket já tinha caído (`.notConnected`), conecta de novo e lê mais uma vez.
+    private func read(_ first: TVClient) async {
+        var c = first
+        var retried = false
+        while true {
+            let revision = stateRevision
+            do {
+                var fresh = try await TVState.read(from: c)
+                guard client === c else { return }
+                status = .ready
+                // Com comando a caminho ou pedido durante a leitura, ela pode estar velha: mantém a tela.
+                guard commandsInFlight == 0, revision == stateRevision else { return }
+                if let pendingVolume { fresh.volume = pendingVolume }
+                state = fresh
+                return
+            } catch TVError.notConnected where !retried && client === c {
+                retried = true
+                dropClient()
+                guard let next = await connectedClient() else { return }
+                c = next
+            } catch {
+                // Consulta cancelada (menu fechou no meio): a conexão continua boa.
+                guard client === c, !(error is CancellationError), !Task.isCancelled else { return }
+                handleConnectionError(error)
+                return
+            }
         }
     }
 
@@ -177,7 +195,8 @@ public final class TVModel {
     private func connectedClient() async -> TVClient? {
         if let client { return client }
         if let connectTask { return await connectTask.value }
-        guard status != .keyRejected else { return nil }
+        // Durante o pareamento a conexão é dele; o status também.
+        guard !isPairing, status != .keyRejected else { return nil }
         guard let host, let key = keyStore.load() else {
             status = .notSetUp
             return nil
@@ -202,11 +221,13 @@ public final class TVModel {
                 return nil
             }
             if newKey != key { try? keyStore.save(newKey) }
+            if client !== c { dropClient() }
             client = c
             status = .ready
             if !visible { scheduleIdleClose() }
-            await saveMACs(from: c)
-            return client === c ? c : nil
+            // MACs fora do caminho do comando: quem pediu a conexão não espera por eles.
+            Task { [weak self] in await self?.saveMACs(from: c) }
+            return c
         } catch {
             await c.close()
             if gen == epoch { handleConnectionError(error) }
@@ -295,6 +316,7 @@ public final class TVModel {
                 } catch {
                     showBanner("Não deu para salvar a chave da TV no Keychain.")
                 }
+                if client !== c { dropClient() }
                 client = c
                 status = .ready
                 await saveMACs(from: c)
@@ -373,6 +395,7 @@ public final class TVModel {
     public func stepVolume(by delta: Int) {
         guard let current = pendingVolume ?? state?.volume else { return }
         if pendingVolume == nil { stepperBaseline = state }
+        stateRevision += 1
         let next = Self.clampVolume(current + delta)
         pendingVolume = next
         state?.volume = next
@@ -420,6 +443,7 @@ public final class TVModel {
             optimistic(&s)
             state = s
         }
+        stateRevision += 1
         commandsInFlight += 1
         return Task { [weak self] in
             guard let self else { return }
@@ -436,7 +460,11 @@ public final class TVModel {
             guard let c = await connectedClient() else {
                 // Sem conexão: a falha já pode ter limpado o estado; senão, desfaz.
                 if state != nil { state = previous }
-                showBanner(status == .unreachable ? "A TV está fora de alcance." : "Pareie a TV de novo.")
+                switch status {
+                case .unreachable: showBanner("A TV está fora de alcance.")
+                case .keyRejected, .notSetUp: showBanner("Pareie a TV de novo.")
+                default: break // Pareamento em andamento: o aviso está na TV.
+                }
                 return
             }
             do {
