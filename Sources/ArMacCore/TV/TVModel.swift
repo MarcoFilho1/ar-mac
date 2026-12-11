@@ -303,7 +303,7 @@ public final class TVModel {
     /// Guarda (ou apaga, com `nil`) a chave: a memória muda na hora; o Keychain, numa tarefa
     /// fora da thread principal, em fila. `after`: espera também esta leitura (a migração do
     /// item antigo não pode regravar uma chave esquecida).
-    private func storeKey(_ key: String?, after load: Task<KeyRead, Never>? = nil) {
+    private func storeKey(_ key: String?, after load: Task<KeyRead, Never>?) {
         cachedKey = .some(key)
         keyDenied = false
         let box = KeyStoreBox(store: keyStore)
@@ -336,7 +336,7 @@ public final class TVModel {
                 await c.close()
                 return nil
             }
-            if newKey != key { storeKey(newKey) }
+            if newKey != key { storeKey(newKey, after: keyLoad) }
             if client !== c { dropClient() }
             client = c
             status = .ready
@@ -432,7 +432,7 @@ public final class TVModel {
                     await c.close()
                     return
                 }
-                storeKey(newKey)
+                storeKey(newKey, after: keyLoad)
                 if client !== c { dropClient() }
                 client = c
                 status = .ready

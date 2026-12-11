@@ -61,6 +61,8 @@ public final class AppModel {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let tokenStore: TokenStore
+    /// Sobe a cada `start`: um `start` antigo que volta de um `await` depois de um novo para ali.
+    @ObservationIgnored private var startGeneration = 0
     @ObservationIgnored private let settingsStore: SettingsStore
     @ObservationIgnored private let presetStore: PresetStore
     @ObservationIgnored private let makeClient: @Sendable (_ token: String, _ clientID: String) -> ThinQAPI
@@ -121,6 +123,10 @@ public final class AppModel {
     // MARK: - Ciclo de vida
 
     public func start() async {
+        // A leitura do token roda fora da thread principal e pode demorar (aviso de senha):
+        // se outro `start` começar nesse meio-tempo (token colado), o mais antigo não mexe em nada.
+        startGeneration += 1
+        let gen = startGeneration
         stopLoops()
         connection = .connecting
         controller = nil
@@ -128,14 +134,19 @@ public final class AppModel {
         if api == nil {
             if let injectedAPI {
                 api = injectedAPI
-            } else if let token = await readToken() {
-                api = makeClient(token, settings.clientID)
             } else {
-                connection = .noToken
-                return
+                let token = await readToken()
+                guard gen == startGeneration else { return }
+                guard let token else {
+                    connection = .noToken
+                    return
+                }
+                // Um `start` mais novo já pode ter criado a API durante a leitura.
+                if api == nil { api = makeClient(token, settings.clientID) }
             }
         }
         await readNow()
+        guard gen == startGeneration else { return }
         // Sem rede na abertura as consultas seguem: `readNow` procura o aparelho de novo.
         guard connection != .invalidToken, connection != .noDevice else { return }
         startPolling()

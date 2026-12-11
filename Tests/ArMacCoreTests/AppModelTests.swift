@@ -718,3 +718,40 @@ private final class ThreadCheckingKeychain: KeychainBackend, @unchecked Sendable
     #expect(keychain.calls > 0)
     #expect(keychain.mainThreadCalls == 0)
 }
+
+/// Keychain cuja primeira leitura fica presa (aviso de senha na tela) e devolve o valor do momento
+/// em que começou. As outras leituras passam direto.
+private final class SlowFirstReadKeychain: KeychainBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: String] = [:]
+    private var _entered = 0
+    let gate = DispatchSemaphore(value: 0)
+    var entered: Int { lock.withLock { _entered } }
+
+    func read(service: String) -> String? {
+        let (first, snapshot): (Bool, String?) = lock.withLock {
+            _entered += 1
+            return (_entered == 1, items[service])
+        }
+        if first { gate.wait() }
+        return snapshot
+    }
+
+    func write(service: String, value: String) throws { lock.withLock { items[service] = value } }
+}
+
+@MainActor @Test func olderStartDoesNotOverwriteNewerOne() async {
+    // A abertura lê o token e o Keychain segura a leitura. Enquanto isso, a pessoa cola um token novo.
+    let keychain = SlowFirstReadKeychain()
+    let model = tokenModel(store: TokenStore(backend: keychain))
+    let first = Task { await model.start() }
+    for _ in 0..<5000 where keychain.entered < 1 { try? await Task.sleep(for: .milliseconds(1)) }
+    let result = await model.saveToken("token-novo")
+    #expect(result == .idle)
+    #expect(model.connection == .ok(lastRead: date(14, 0)))
+    // A leitura antiga volta sem token: ela não pode desfazer a conexão nova.
+    keychain.gate.signal()
+    await first.value
+    #expect(model.connection == .ok(lastRead: date(14, 0)))
+    #expect(!model.needsToken)
+}

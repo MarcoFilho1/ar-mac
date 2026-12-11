@@ -540,6 +540,7 @@ private final class ControlledKeychain: KeychainBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: String]
     private var _reads = 0
+    private var _entered = 0
     var denials = 0
     let gate: DispatchSemaphore?
 
@@ -549,9 +550,17 @@ private final class ControlledKeychain: KeychainBackend, @unchecked Sendable {
     }
 
     var reads: Int { lock.withLock { _reads } }
+    /// Leituras que já começaram (inclusive as presas no semáforo).
+    var entered: Int { lock.withLock { _entered } }
     func item(_ service: String) -> String? { lock.withLock { items[service] } }
 
+    /// O valor é o do momento em que a leitura começou, como no Keychain real: o aviso de senha
+    /// segura a resposta de uma leitura que já começou.
     func read(service: String) throws -> String? {
+        let snapshot: String? = lock.withLock {
+            _entered += 1
+            return items[service]
+        }
         gate?.wait()
         gate?.signal() // depois de solto, as próximas leituras passam direto
         return try lock.withLock {
@@ -560,7 +569,7 @@ private final class ControlledKeychain: KeychainBackend, @unchecked Sendable {
                 denials -= 1
                 throw KeychainError(status: errSecUserCanceled)
             }
-            return items[service]
+            return snapshot
         }
     }
 
@@ -572,6 +581,8 @@ private final class ControlledKeychain: KeychainBackend, @unchecked Sendable {
     let keychain = ControlledKeychain(["armac-tv-client-key": "OLD"], gated: true)
     let h = TVHarness(key: nil, keychain: keychain)
     // A leitura da abertura está presa no Keychain (aviso de senha na tela).
+    await h.waitUntil { keychain.entered >= 1 }
+    #expect(keychain.entered == 1)
     h.model.forget()
     keychain.gate?.signal()
     await h.model.keyWritesFinished()
