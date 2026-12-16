@@ -61,6 +61,8 @@ public final class AppModel {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let tokenStore: TokenStore
+    /// Sobe a cada `start`: um `start` antigo que volta de um `await` depois de um novo para ali.
+    @ObservationIgnored private var startGeneration = 0
     @ObservationIgnored private let settingsStore: SettingsStore
     @ObservationIgnored private let presetStore: PresetStore
     @ObservationIgnored private let makeClient: @Sendable (_ token: String, _ clientID: String) -> ThinQAPI
@@ -121,6 +123,10 @@ public final class AppModel {
     // MARK: - Ciclo de vida
 
     public func start() async {
+        // A leitura do token roda fora da thread principal e pode demorar (aviso de senha):
+        // se outro `start` começar nesse meio-tempo (token colado), o mais antigo não mexe em nada.
+        startGeneration += 1
+        let gen = startGeneration
         stopLoops()
         connection = .connecting
         controller = nil
@@ -128,14 +134,19 @@ public final class AppModel {
         if api == nil {
             if let injectedAPI {
                 api = injectedAPI
-            } else if let token = tokenStore.token() {
-                api = makeClient(token, settings.clientID)
             } else {
-                connection = .noToken
-                return
+                let token = await readToken()
+                guard gen == startGeneration else { return }
+                guard let token else {
+                    connection = .noToken
+                    return
+                }
+                // Um `start` mais novo já pode ter criado a API durante a leitura.
+                if api == nil { api = makeClient(token, settings.clientID) }
             }
         }
         await readNow()
+        guard gen == startGeneration else { return }
         // Sem rede na abertura as consultas seguem: `readNow` procura o aparelho de novo.
         guard connection != .invalidToken, connection != .noDevice else { return }
         startPolling()
@@ -159,7 +170,7 @@ public final class AppModel {
             // Sem rede ou erro do servidor: grava e deixa as consultas tentarem.
         }
         do {
-            try tokenStore.save(token)
+            try await writeToken(token)
         } catch {
             tokenAttempt = .keychainFailed
             showBanner(TokenAttempt.keychainFailed.message ?? "")
@@ -174,6 +185,18 @@ public final class AppModel {
             needsToken = false
         }
         return tokenAttempt
+    }
+
+    /// O Keychain pode mostrar um aviso de senha e travar quem chama até a pessoa responder.
+    /// Lê e grava o token numa tarefa fora da thread principal, para o menu não congelar.
+    private func readToken() async -> String? {
+        let box = TokenStoreBox(store: tokenStore)
+        return await Task.detached { box.store.token() }.value
+    }
+
+    private func writeToken(_ token: String) async throws {
+        let box = TokenStoreBox(store: tokenStore)
+        try await Task.detached { try box.store.save(token) }.value
     }
 
     /// Menu ou janela abertos: consulta a cada 5 s; os dois fechados: a cada 30 s.
@@ -250,22 +273,19 @@ public final class AppModel {
     /// Campo vazio apaga a tarifa (a energia mostra só kWh).
     public func setTariff(text: String) {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            settings.tariff = nil
-            settingsStore.save(settings)
+            settings = settingsStore.update { $0.tariff = nil }
             return
         }
         guard let value = AppSettings.parseTariff(text) else {
             showBanner("Tarifa inválida.")
             return
         }
-        settings.tariff = value
-        settingsStore.save(settings)
+        settings = settingsStore.update { $0.tariff = value }
     }
 
     /// Só guarda a escolha; o registro no sistema (`SMAppService`) fica com a janela.
     public func setLaunchAtLogin(_ on: Bool) {
-        settings.launchAtLogin = on
-        settingsStore.save(settings)
+        settings = settingsStore.update { $0.launchAtLogin = on }
     }
 
     // MARK: - Presets
@@ -566,6 +586,10 @@ private final class OnceGate: @unchecked Sendable {
     private var opened = false
     func open() -> Bool { lock.withLock { defer { opened = true }; return !opened } }
 }
+
+/// Leva o `TokenStore` para a tarefa fora da thread principal. O Keychain do sistema pode ser
+/// usado de qualquer thread, e os Keychains em memória têm trava própria.
+private struct TokenStoreBox: @unchecked Sendable { let store: TokenStore }
 
 /// Keychain em memória: o modo demonstração nunca grava no Keychain real.
 final class MemoryKeychain: KeychainBackend, @unchecked Sendable {

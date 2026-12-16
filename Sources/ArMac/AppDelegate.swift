@@ -13,6 +13,7 @@ private extension NSMenu {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let log = Logger(subsystem: "dev.marcofilho.armac", category: "app")
     private var model: AppModel?
+    private var tvVisibility: TVVisibility?
     private var statusMenu: StatusMenu?
     private var hotKey: HotKey?
     private var window: MainWindowController?
@@ -27,16 +28,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let demo = env["ARMAC_DEMO"] == "1"
         let model = demo ? AppModel.demo() : Self.makeModel()
         self.model = model
+        let tv = demo ? TVModel.demo() : TVModel(settings: SettingsStore(), keyStore: TVKeyStore(),
+                                                 clock: ContinuousClock())
         #if DEBUG
         if demo, let folder = env["ARMAC_SNAPSHOT"] {
-            WindowSnapshots.run(model: model, folder: URL(fileURLWithPath: folder))
+            WindowSnapshots.run(model: model, tv: tv, folder: URL(fileURLWithPath: folder))
             return
         }
         #endif
         NSApp.mainMenu = Self.makeMainMenu()
-        let window = MainWindowController(model: model)
+        let tvVisibility = TVVisibility(tv: tv)
+        self.tvVisibility = tvVisibility
+        let window = MainWindowController(model: model, tvVisibility: tvVisibility)
         self.window = window
-        let menu = StatusMenu(model: model, openWindow: { [weak window] section in
+        // No modo demonstração, a aba escolhida fica na suíte da demonstração.
+        let tabs = MenuTabState(defaults: demo ? UserDefaults(suiteName: "dev.marcofilho.armac.demo") ?? .standard
+                                              : .standard)
+        let menu = StatusMenu(model: model, tvVisibility: tvVisibility, tabs: tabs,
+                              openWindow: { [weak window] section in
             window?.show(section)
         })
         statusMenu = menu

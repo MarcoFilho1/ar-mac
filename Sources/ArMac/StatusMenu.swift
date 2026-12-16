@@ -5,18 +5,25 @@ import SwiftUI
 
 /// Seção da janela completa (Task 11).
 enum WindowSection: String {
-    case energy, timers, presets, settings
+    case energy, timers, presets, tv, settings
 }
 
 /// Ícone na barra de menus e o menu (spec §6.1, opção 2).
 @MainActor
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let model: AppModel
+    private let tv: TVModel
+    private let tvVisibility: TVVisibility
+    private let tabs: MenuTabState
     private let openWindow: (WindowSection) -> Void
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
 
+    private var isOpen = false
+
     // Itens fixos: criados uma vez e atualizados no lugar (o menu pode estar aberto).
+    // Trocar de aba só esconde uns e mostra outros (o menu se ajusta mesmo aberto).
+    private let tabsItem = NSMenuItem()
     private let headerItem = NSMenuItem()
     /// Blocos Modo e Ventilação: linhas com visual próprio e submenu ao lado, como as outras linhas.
     /// (Um NSMenu.popUp aberto de dentro do menu da barra não aparece.)
@@ -55,12 +62,32 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let tokenSeparator = NSMenuItem.separator()
     private let quitItem = NSMenuItem()
 
+    // Aba TV
+    private let tvHeaderItem = NSMenuItem()
+    private let tvHintItem = NSMenuItem()
+    /// Miniatura da tela da TV (some sem TV pronta e ligada).
+    private let tvScreenItem = NSMenuItem()
+    /// "Ver a tela da TV…" (⌘T): abre a janela na seção TV.
+    private let tvScreenLineItem = NSMenuItem()
+    private let tvPromptItem = NSMenuItem()
+    private let tvAppItem = NSMenuItem()
+    private let tvAppMenu = NSMenu()
+    private var shownApps: [TVApp]?
+    private let tvInputItem = NSMenuItem()
+    private let tvInputMenu = NSMenu()
+    private var shownInputs: [TVInput]?
+    private let tvRemoteItem = NSMenuItem()
+
     /// Coluna do texto à direita nas linhas do menu principal e dos submenus.
     private static let mainTab: CGFloat = 238
     private static let subTab: CGFloat = 210
 
-    init(model: AppModel, openWindow: @escaping (WindowSection) -> Void) {
+    init(model: AppModel, tvVisibility: TVVisibility, tabs: MenuTabState,
+         openWindow: @escaping (WindowSection) -> Void) {
         self.model = model
+        tv = tvVisibility.tv
+        self.tvVisibility = tvVisibility
+        self.tabs = tabs
         self.openWindow = openWindow
         super.init()
         if let button = statusItem.button {
@@ -83,13 +110,15 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     // MARK: - NSMenuDelegate
 
     func menuWillOpen(_ menu: NSMenu) {
+        isOpen = true
         model.menuVisibility(true)
         render() // horários do timer calculados a partir de agora
     }
 
     func menuDidClose(_ menu: NSMenu) {
+        isOpen = false
         model.menuVisibility(false)
-
+        tvVisibility.menu = false
     }
 
     // MARK: - Observação
@@ -111,6 +140,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func buildMenu() {
         menu.delegate = self
         menu.autoenablesItems = false
+
+        tabsItem.view = fullWidth(NSHostingView(rootView: MenuTabsView(tabs: tabs)))
+        buildTVItems()
 
         let header = NSHostingView(rootView: MenuHeaderView(model: model))
         headerItem.view = fullWidth(header)
@@ -191,8 +223,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         configured(quitItem, "Sair", #selector(quit))
         quitItem.keyEquivalent = "q"
 
-        for item in [headerItem, modeItem, fanItem, headerSeparator, bannerItem, swingItem, timerItem, presetsItem,
-                     energyItem, lightItem, windowSeparator, openWindowItem, settingsItem,
+        for item in [tabsItem, headerItem, modeItem, fanItem, headerSeparator,
+                     tvHeaderItem, tvHintItem, tvScreenItem, tvPromptItem, tvAppItem, tvInputItem, tvRemoteItem,
+                     bannerItem, swingItem, timerItem, presetsItem,
+                     energyItem, lightItem, windowSeparator, tvScreenLineItem, openWindowItem, settingsItem,
                      tokenItem, tokenSeparator, quitItem, statusSeparator, statusLineItem] {
             menu.addItem(item)
         }
@@ -264,15 +298,25 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let connection = model.connection
         let invalid = connection.needsToken
 
+        // O floco da barra mostra só o ar, nas duas abas.
         if let button = statusItem.button {
             let lit = !invalid && MenuText.statusIconLit(state: state)
             button.appearsDisabled = !lit
             button.setAccessibilityValue(lit ? "Ligado" : "Desligado")
         }
 
-        let normalItems = [headerItem, modeItem, fanItem, headerSeparator, swingItem, timerItem, presetsItem, energyItem,
-                           lightItem, windowSeparator, openWindowItem, settingsItem,
-                           statusSeparator, statusLineItem]
+        let tab = tabs.tab
+        if isOpen { tvVisibility.menu = tab == .tv }
+        let acItems = [headerItem, modeItem, fanItem, headerSeparator, swingItem, timerItem, presetsItem, energyItem,
+                       lightItem]
+        guard tab == .ac else {
+            for item in acItems + [tokenItem, tokenSeparator] { item.isHidden = true }
+            renderTV()
+            return
+        }
+        for item in tvItems { item.isHidden = true }
+
+        let normalItems = acItems + [windowSeparator, openWindowItem, settingsItem, statusSeparator, statusLineItem]
         for item in normalItems { item.isHidden = invalid }
         tokenItem.isHidden = !invalid
         tokenItem.title = connection == .noToken ? "Sem token — abrir Ajustes…" : "Token inválido — abrir Ajustes…"
@@ -318,6 +362,115 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let conn = MenuText.connection(connection, now: now, calendar: .current)
         statusLineItem.attributedTitle = row(conn, timerText, tab: Self.mainTab)
         statusLineItem.image = symbol("circle.fill", color: dotColor(connection), pointSize: 7)
+    }
+
+    // MARK: - Aba TV
+
+    private var tvItems: [NSMenuItem] {
+        [tvHeaderItem, tvHintItem, tvScreenItem, tvPromptItem, tvAppItem, tvInputItem, tvRemoteItem, tvScreenLineItem]
+    }
+
+    private func buildTVItems() {
+        tvHeaderItem.view = fullWidth(NSHostingView(rootView: TVHeaderView(tv: tv)))
+        tvHintItem.view = fullWidth(NSHostingView(rootView: TVNoMACHint()))
+        tvHintItem.isEnabled = false
+        tvScreenItem.view = fullWidth(TVThumbnailHostingView(rootView: TVScreenThumbnail(tv: tv) { [weak self] in
+            self?.openTVScreenFromView()
+        }))
+        configured(tvScreenLineItem, "Ver a tela da TV…", #selector(openTVScreen))
+        tvScreenLineItem.keyEquivalent = "t"
+        tvScreenLineItem.image = symbol("tv")
+        configured(tvPromptItem, "", #selector(openSettings))
+        tvAppMenu.autoenablesItems = false
+        tvInputMenu.autoenablesItems = false
+        tvAppItem.view = fullWidth(NSHostingView(rootView: MenuBlockRow(symbol: "play.fill", title: "—", caption: "App",
+                                                                        highlighted: false, enabled: false)))
+        tvInputItem.view = fullWidth(NSHostingView(rootView: MenuBlockRow(symbol: "tv", title: "—", caption: "Entrada",
+                                                                          highlighted: false, enabled: false)))
+        tvRemoteItem.view = fullWidth(NSHostingView(rootView: TVRemoteView(tv: tv)))
+    }
+
+    private func renderTV() {
+        let status = tv.status
+        let state = tv.state
+        let prompt = MenuText.tvPrompt(status)
+        // Sem pareamento ou esperando o aviso na TV: só a linha que diz o que fazer.
+        let paired = ![.notSetUp, .keyRejected, .pairing].contains(status)
+        // Fora de alcance: fica a chave de ligar (Wake-on-LAN); os controles somem.
+        let reachable = status == .ready || status == .connecting
+        let controls = status == .ready && state?.isOn == true
+
+        tvHeaderItem.isHidden = !paired
+        tvScreenItem.isHidden = !controls
+        tvScreenLineItem.isHidden = !paired
+        tvHintItem.isHidden = !paired || tv.canPowerOn || state?.isOn == true || tv.isWaking
+        tvPromptItem.isHidden = prompt == nil
+        tvPromptItem.title = prompt ?? ""
+        tvPromptItem.isEnabled = status == .notSetUp || status == .keyRejected
+        tvPromptItem.image = symbol(status == .unreachable ? "wifi.slash" : status == .pairing ? "hourglass" : "tv")
+        for item in [tvAppItem, tvInputItem, tvRemoteItem] { item.isHidden = !reachable }
+
+        let currentInput = state.flatMap { s in s.inputs.first { !$0.appID.isEmpty && $0.appID == s.appID } }
+        (tvAppItem.view as? NSHostingView<MenuBlockRow>)?.rootView = MenuBlockRow(
+            symbol: "play.fill", title: state?.currentTitle ?? "—", caption: "App",
+            highlighted: controls, enabled: controls)
+        (tvInputItem.view as? NSHostingView<MenuBlockRow>)?.rootView = MenuBlockRow(
+            symbol: "tv", title: currentInput?.label ?? "—", caption: "Entrada",
+            highlighted: false, enabled: controls)
+        renderTVSubmenus(state: state)
+        tvAppItem.submenu = controls && !(state?.apps.isEmpty ?? true) ? tvAppMenu : nil
+        tvInputItem.submenu = controls && !(state?.inputs.isEmpty ?? true) ? tvInputMenu : nil
+
+        let banner = tv.banner
+        bannerItem.isHidden = banner == nil
+        bannerItem.title = banner ?? ""
+
+        for item in [windowSeparator, openWindowItem, settingsItem, statusSeparator, statusLineItem] {
+            item.isHidden = false
+        }
+        statusLineItem.attributedTitle = row(MenuText.tvStatus(status, isWaking: tv.isWaking, isOn: state?.isOn),
+                                             nil, tab: Self.mainTab)
+        statusLineItem.image = symbol("circle.fill", color: dotColor(MenuText.tvDot(status, isWaking: tv.isWaking)),
+                                      pointSize: 7)
+    }
+
+    /// Refaz os submenus só quando a lista muda; a marca do atual muda a cada leitura.
+    private func renderTVSubmenus(state: TVState?) {
+        let apps = state?.apps ?? []
+        if apps != shownApps {
+            shownApps = apps
+            tvAppMenu.removeAllItems()
+            for app in apps {
+                let item = configured(NSMenuItem(), app.title, #selector(pickApp(_:)))
+                item.representedObject = app.id
+                tvAppMenu.addItem(item)
+            }
+        }
+        let inputs = state?.inputs ?? []
+        if inputs != shownInputs {
+            shownInputs = inputs
+            tvInputMenu.removeAllItems()
+            for input in inputs {
+                let item = configured(NSMenuItem(), input.label, #selector(pickInput(_:)))
+                item.representedObject = input.id
+                tvInputMenu.addItem(item)
+            }
+        }
+        for item in tvAppMenu.items {
+            item.state = (item.representedObject as? String) == state?.appID ? .on : .off
+        }
+        for (item, input) in zip(tvInputMenu.items, inputs) {
+            item.state = !input.appID.isEmpty && input.appID == state?.appID ? .on : .off
+        }
+    }
+
+    private func dotColor(_ dot: MenuText.StatusDot) -> NSColor {
+        switch dot {
+        case .ok: return .systemGreen
+        case .busy: return .systemYellow
+        case .problem: return .systemRed
+        case .idle: return .systemGray
+        }
     }
 
     private func dotColor(_ c: AppModel.Connection) -> NSColor {
@@ -439,12 +592,29 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         model.apply(model.presets[sender.tag])
     }
 
+    @objc private func pickApp(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        tv.launch(id)
+    }
+
+    @objc private func pickInput(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        tv.switchInput(id)
+    }
+
     @objc private func toggleLight() { model.setLight(!(model.state?.light ?? false)) }
 
     @objc private func openTimers() { openWindow(.timers) }
     @objc private func openEnergy() { openWindow(.energy) }
     @objc private func openMain() { openWindow(.energy) }
     @objc private func openSettings() { openWindow(.settings) }
+    @objc private func openTVScreen() { openWindow(.tv) }
+
+    /// Clique na miniatura (vista dentro do menu): fecha o menu e depois abre a janela.
+    private func openTVScreenFromView() {
+        menu.cancelTracking()
+        DispatchQueue.main.async { [weak self] in self?.openWindow(.tv) }
+    }
     @objc private func quit() { NSApp.terminate(nil) }
 }
 
