@@ -10,6 +10,7 @@ App nativo para macOS, feito em SwiftUI. Sem Python, sem servidor, sem app do ce
 ![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-M1%2B-555)
 ![LG ThinQ](https://img.shields.io/badge/LG-ThinQ%20Connect-A50034)
+![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue)
 
 [English summary](#english-summary)
 
@@ -36,6 +37,7 @@ App nativo para macOS, feito em SwiftUI. Sem Python, sem servidor, sem app do ce
 - [Linha de comando](#linha-de-comando)
 - [Desenvolvimento](#desenvolvimento)
 - [Créditos](#créditos)
+- [Licença](#licença)
 
 ---
 
@@ -305,6 +307,12 @@ ar-mac não tem ligação com a LG Electronics. LG, ThinQ e webOS são marcas da
 
 ---
 
+## Licença
+
+O ar-mac usa a licença [MIT](LICENSE). Você pode usar, copiar e modificar o código, desde que mantenha o aviso de copyright.
+
+---
+
 ## English summary
 
 **ar-mac** is a native macOS menu-bar app (SwiftUI, macOS 14+, Apple Silicon) that controls an **LG ThinQ air conditioner** and an **LG webOS TV**.
@@ -315,4 +323,4 @@ ar-mac não tem ligação com a LG Electronics. LG, ThinQ e webOS são marcas da
 - **Setup:** create a personal access token at https://connect-pat.lgthinq.com and paste it only into the app. Pair the TV in Settings → TV and accept the prompt on the TV.
 - **Privacy:** the token and the TV key stay in the macOS Keychain. The app talks only to LG and to your TV. No server, no analytics.
 - **Demo:** `open --env ARMAC_DEMO=1 build/ar-mac.app`. **Tests:** `scripts/test.sh`.
-- Not affiliated with LG Electronics.
+- License: MIT. Not affiliated with LG Electronics.
