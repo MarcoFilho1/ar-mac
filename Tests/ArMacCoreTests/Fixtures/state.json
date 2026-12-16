@@ -1,0 +1,52 @@
+{
+  "airConJobMode" : {
+    "currentJobMode" : "COOL"
+  },
+  "airFlow" : {
+    "windStep" : 5,
+    "windStrength" : "HIGH",
+    "windStrengthDetail" : "HIGH"
+  },
+  "display" : {
+    "light" : "ON"
+  },
+  "operation" : {
+    "airConOperationMode" : "POWER_OFF"
+  },
+  "runState" : {
+    "currentState" : "NORMAL"
+  },
+  "sleepTimer" : {
+    "relativeStopTimer" : "UNSET"
+  },
+  "temperature" : {
+    "currentTemperature" : 28.5,
+    "maxTargetTemperature" : 30,
+    "minTargetTemperature" : 16,
+    "targetTemperature" : 26,
+    "unit" : "C"
+  },
+  "temperatureInUnits" : [
+    {
+      "currentTemperature" : 28.5,
+      "maxTargetTemperature" : 30,
+      "minTargetTemperature" : 16,
+      "targetTemperature" : 26,
+      "unit" : "C"
+    },
+    {
+      "currentTemperature" : 83,
+      "maxTargetTemperature" : 86,
+      "minTargetTemperature" : 60,
+      "targetTemperature" : 78,
+      "unit" : "F"
+    }
+  ],
+  "timer" : {
+    "absoluteStartTimer" : "UNSET",
+    "absoluteStopTimer" : "UNSET"
+  },
+  "windDirection" : {
+    "rotateUpDown" : false
+  }
+}

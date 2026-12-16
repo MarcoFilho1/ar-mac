@@ -76,7 +76,7 @@ Fatos confirmados contra o app ThinQ: o timer absoluto vale **uma vez** ("Horár
 
 Protótipo: `.superpowers/brainstorm/62834-1796914024/content/barra-de-menus-completa.html` (opção 2).
 
-- Ícone `❄︎` (SF Symbol equivalente) na barra; ao lado, a temperatura alvo ("23°") quando ligado. Desligado: só o ícone. Mostrar a temperatura é um ajuste.
+- Só o ícone `❄︎` (SF Symbol `snowflake`) na barra, sem texto: aceso com o ar ligado, apagado com o ar desligado ou sem estado.
 - Painel (popover/`MenuBarExtra` em estilo janela), de cima para baixo:
   1. Nome do aparelho + chave liga/desliga.
   2. "Quarto em 30°" + temperatura alvo com − e + (passo 0,5°).
@@ -102,7 +102,7 @@ Janela com barra lateral (estilo Ajustes do Sistema). No topo da barra lateral: 
 1. **Energia** (seção inicial): três cartões — Hoje (R$ grande, kWh embaixo), Mês atual (R$, kWh, "desde DD/MM" quando o mês começou sem dados), Projeção do mês (média diária dos dias com dados × dias do mês). Gráfico "Comparação" com abas **Dias** e **Meses**; barras com o valor em R$ em cima; dias/meses sem dados aparecem como traço e uma nota explica o motivo.
 2. **Timers**: Horário único (Ligar às / Desligar às, com seletor de hora e chave); "Desligar daqui a…" (30 min–3 h, mostra o horário que será marcado); Timer de sono (horas + chave). Aviso: programação que repete fica no app ThinQ.
 3. **Presets**: lista com ícone, nome, ajustes em etiquetas, botão Editar; botão "+ Novo preset". Os presets aparecem no menu da barra.
-4. **Ajustes**: Conta LG (token no Keychain, botão Trocar…; aparelho e modelo); Conta de luz (tarifa R$/kWh com impostos, com dica "valor total ÷ kWh consumidos"); App (abrir com o Mac, temperatura ao lado do ícone, atalho global para abrir o menu).
+4. **Ajustes**: Conta LG (token no Keychain, botão Trocar…; aparelho e modelo); Conta de luz (tarifa R$/kWh com impostos, com dica "valor total ÷ kWh consumidos"); App (abrir com o Mac, atalho global para abrir o menu).
 
 Mudar a tarifa recalcula todos os valores em reais na hora.
 
@@ -130,7 +130,7 @@ O usuário edita e cria presets na janela. Um preset aplica tudo num único coma
 - **Atualização do estado**: consulta (`GET` estado) a cada 30 s com o menu fechado e a cada 5 s com o menu ou a janela abertos, e logo após cada comando. MQTT (atualização ao vivo, como `lg_ac/live.py`) fica para depois da primeira versão.
 - **Energia**: buscar `DAILY` dos últimos 31 dias e `MONTHLY` dos últimos 12 meses; atualizar a cada 15 min e ao abrir a seção. A LG não aceita data futura em `endDate`.
 - **Ventilação**: o app mostra Nível 1–5 (`windStep`), Automática (`windStrength=AUTO`) e Natural (`windStrengthDetail=NATURE`). O builder confirma no aparelho real como os três campos interagem (o estado lido em 2026-12-10 foi `windStrength=AUTO` + `windStrengthDetail=NATURE` enquanto o ThinQ mostrava "Nível 5").
-- **"Desligar daqui a X min"**: calcula a hora local de agora + X e envia timer absoluto de desligar. Se já houver "ligar às", o app avisa antes de trocar.
+- **"Desligar daqui a X min"**: calcula a hora local de agora + X e envia timer absoluto de desligar.
 - **Tarifa**: **R$ 0,95/kWh** já preenchida (decisão do Marco, 2026-12-10); editável em Ajustes. Se o usuário apagar o valor, o app mostra só kWh e um convite para preencher.
 - **Primeira abertura**: se o Keychain já tem `lg-thinq-pat`, o app copia o token uma vez para um item próprio no Keychain e passa a ler só esse item (evita pedido de acesso a cada nova versão assinada ad-hoc). Sem token, tela simples pedindo o token (campo seguro) com link para o site da LG.
 - **Primeira etapa do plano: gravar respostas reais** (só leitura): lista de aparelhos, perfil, estado, perfil de energia, consumo DAILY e MONTHLY. Limpas como em §5.3, viram fixtures dos testes da camada LG e do modo demonstração. As respostas de erro 2208/2209 vêm da documentação e do projeto base, se não aparecerem nos testes reais.
